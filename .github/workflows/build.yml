@@ -36,6 +36,11 @@ jobs:
           python3 tests/host/check-clean-bootstrap.py
           python3 tests/host/check-app-link-inputs.py
           python3 tests/host/check-runtime-components.py
+      - name: Check saves, downloads and shared setups
+        run: |
+          python3 tests/host/check-epic-cloud.py
+          python3 tests/host/check-itch-store.py --require-swift
+          python3 tests/host/check-game-setup-share.py --require-swift
       - name: Check touch control layouts and editor
         run: python3 tests/host/check-control-presets.py
       - name: Check Steam connection recovery

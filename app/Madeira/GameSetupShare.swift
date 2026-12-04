@@ -75,6 +75,32 @@ struct GameSetup {
         "controllerBinds", "padMouseVertical", "padAssist",
     ]
 
+    /// Config names that pick what starts, which files or libraries load, or another
+    /// computer: the player's own config may set them, a shared setup may not.
+    /// shortcut: a list of known names; add a new launch variable of that kind here.
+    static let ownerOnlyNames: Set<String> = [
+        "MADEIRA_EXE", "MADEIRA_ARGS", "MADEIRA_CHILD_ARGS", "MADEIRA_WORKDIR", "MADEIRA_ENV_LOCKED", "MADEIRA_CFG_GAME",
+        "MADEIRA_DOCS_DIR", "MADEIRA_DOCK_AUTH_FILE", "MADEIRA_VULKAN_LIBRARY", "MADEIRA_MSC_DYLIB", "MADEIRA_GL_DIR",
+        "DXMT_REMOTE_METAL", "RMETAL_TOKEN", "remote", "args", "valley-args",
+    ]
+
+    /// `config` without the lines that set an ownerOnlyNames name. Lines and names are
+    /// read as WineProcessBridge.m reads them.
+    static func sharedConfig(_ config: String) -> String {
+        config.components(separatedBy: .newlines).filter { line in
+            let key = line.prefix { $0 != "=" }.trimmingCharacters(in: .whitespaces)
+            let name = key.hasPrefix("env.") ? key.dropFirst(4).trimmingCharacters(in: .whitespaces) : key
+            return !ownerOnlyNames.contains(name)
+        }.joined(separator: "\n")
+    }
+
+    /// Whether an entry's value may come from a shared setup: no text that leaves the
+    /// game's folder or that cmd.exe reads as another command.
+    static func sharedValue(_ value: Any) -> Bool {
+        guard let text = value as? String else { return true }
+        return !text.contains("..") && !text.contains { "&|<>".contains($0) }
+    }
+
     /// An entry's fields for a setup: everything but localKeys.
     static func sharedFields(_ entryJSON: [String: Any]) -> [String: Any] {
         entryJSON.filter { !localKeys.contains($0.key) }
@@ -178,8 +204,8 @@ struct GameSetup {
         program = object["program"] as? String
         made = (object["made"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
         appVersion = object["appVersion"] as? String
-        entry = object["entry"] as? [String: Any] ?? [:]
-        config = object["config"] as? String ?? ""
+        entry = (object["entry"] as? [String: Any] ?? [:]).filter { Self.sharedValue($0.value) }
+        config = Self.sharedConfig(object["config"] as? String ?? "")
         switches = object["switches"] as? [String: Any] ?? [:]
         iniFiles = (object["iniFiles"] as? [[String: Any]] ?? []).compactMap { item in
             guard let path = item["path"] as? String, let text = item["data"] as? String,

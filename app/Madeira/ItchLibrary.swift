@@ -402,9 +402,22 @@ final class ItchTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Senda
     private static var downloadsFolder: URL { support.appendingPathComponent("itch-downloads", isDirectory: true) }
     private static func archiveURL(_ id: Int, upload: ItchUpload) -> URL {
         let ext = (upload.filename as NSString).pathExtension.lowercased()
-        return downloadsFolder.appendingPathComponent("\(id)-\(upload.id)" + (ext.isEmpty ? "" : "." + ext))
+        return downloadsFolder.appendingPathComponent("\(id)-\(upload.id)-\(upload.buildID)" + (ext.isEmpty ? "" : "." + ext))
     }
-    private static func resumeURL(_ id: Int) -> URL { downloadsFolder.appendingPathComponent("\(id).resume") }
+    private static func resumeURL(_ id: Int, upload: ItchUpload) -> URL {
+        downloadsFolder.appendingPathComponent("\(id)-\(upload.id)-\(upload.buildID).resume")
+    }
+    /// The names of the files fetched for a game: archives and resume data.
+    private static func fetched(_ id: Int) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: downloadsFolder.path)) ?? []).filter { $0.hasPrefix("\(id)-") }
+    }
+    /// Deletes them, but for `keep` (the build being fetched now).
+    private static func removeFetched(_ id: Int, keep: [URL] = []) {
+        let kept = Set(keep.map { $0.lastPathComponent })
+        for name in fetched(id) where !kept.contains(name) {
+            try? FileManager.default.removeItem(at: downloadsFolder.appendingPathComponent(name))
+        }
+    }
     private struct Cache: Codable { var version: Int; var updated: Date; var account: String; var games: [ItchOwnedGame] }
     private static func accountKey(_ name: String) -> String {
         SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -589,7 +602,7 @@ final class ItchTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Senda
         return upload.id != record.uploadID || upload.buildID != record.buildID || (!upload.version.isEmpty && upload.version != record.version)
     }
 
-    func hasPartialDownload(_ id: Int) -> Bool { FileManager.default.fileExists(atPath: Self.resumeURL(id).path) }
+    func hasPartialDownload(_ id: Int) -> Bool { Self.fetched(id).contains { $0.hasSuffix(".resume") } }
 
     // MARK: Downloads
 
@@ -625,11 +638,7 @@ final class ItchTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Senda
         downloads[id] = nil
         Task {
             await running?.value
-            let fm = FileManager.default
-            try? fm.removeItem(at: Self.resumeURL(id))
-            for name in (try? fm.contentsOfDirectory(atPath: Self.downloadsFolder.path)) ?? [] where name.hasPrefix("\(id)-") {
-                try? fm.removeItem(at: Self.downloadsFolder.appendingPathComponent(name))
-            }
+            Self.removeFetched(id)
             ItchLog.event("[itch-download] cancelled id=\(id) partial-files-removed=1")
         }
     }
@@ -680,12 +689,13 @@ final class ItchTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Senda
                 if needed > 0 { throw ItchInstallError.diskSpace(needed: needed) }
             }
             ItchLog.event("[itch-download] start id=\(id) kind=\(kind.rawValue) upload=\(upload.id) build=\(upload.buildID) bytes=\(upload.size)")
-            let archive = Self.archiveURL(id, upload: upload)
+            let archive = Self.archiveURL(id, upload: upload), resume = Self.resumeURL(id, upload: upload)
+            Self.removeFetched(id, keep: [archive, resume])
             if !FileManager.default.fileExists(atPath: archive.path) {
                 let request = try await api.downloadRequest(upload: upload.id, downloadKey: game.downloadKeyID)
                 downloads[id]?.progress = ItchDownloadProgress(phase: .downloading, totalBytes: UInt64(max(0, upload.size)))
                 let started = Date()
-                let transfer = ItchTransfer(destination: archive, resumeFile: Self.resumeURL(id)) { done, total in
+                let transfer = ItchTransfer(destination: archive, resumeFile: resume) { done, total in
                     Task { @MainActor in
                         guard var item = ItchLibrary.shared.downloads[id] else { return }
                         item.progress.phase = .downloading
@@ -710,31 +720,44 @@ final class ItchTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Senda
                         ItchLibrary.shared.downloads[id]?.progress = ItchDownloadProgress(phase: .unpacking, totalBytes: total, doneBytes: done)
                     }
                 }
-                if var bytes = try ItchArchive.unpackAny(archive, to: target, progress: report) {
+                // The installed game stays until the new build is whole and has a program.
+                let fresh = target.deletingLastPathComponent().appendingPathComponent("." + target.lastPathComponent + ".new", isDirectory: true)
+                defer { try? fm.removeItem(at: fresh) }
+                let oldProgram = wasSetup ? nil : record?.launchExe
+                if var bytes = try ItchArchive.unpackAny(archive, to: fresh, progress: report) {
                     try? fm.removeItem(at: archive)
                     // A download that only holds the game's real archive (a .7z beside a
                     // README, as some itch.io builds are): unpack that too.
-                    if ItchProgram.find(in: target, title: title) == nil, ItchSetup.installer(in: target) == nil {
-                        let inner = try ItchArchive.unpackInner(in: target, progress: report)
+                    if ItchProgram.find(in: fresh, title: title) == nil, ItchSetup.installer(in: fresh) == nil {
+                        let inner = try ItchArchive.unpackInner(in: fresh, progress: report)
                         if inner.rar { throw ItchInstallError.innerRar }
                         if inner.unpacked > 0 || inner.removed > 0 {
                             ItchLog.event("[itch-download] inner-archive id=\(id) bytes=\(inner.unpacked)")
                         }
                         bytes = bytes - min(bytes, inner.removed) + inner.unpacked
                     }
+                    let program = ItchProgram.find(in: fresh, title: title)
+                    guard program != nil || ItchSetup.installer(in: fresh) != nil else { throw ItchInstallError.noProgram }
+                    try ItchArchive.replace(target, with: fresh, program: program, oldProgram: oldProgram)
                     return Int64(bytes)
                 }
                 // A lone program: the game itself, or its installer (ItchSetup), kept in the
                 // hidden setup folder so that the game it installs is the folder's program.
                 guard isExe else { throw ItchArchiveError.notZip }
                 let file = Self.safeName(upload.filename)
-                let setup = ItchSetup.kind(of: archive, fileName: file) != nil
+                guard ItchSetup.kind(of: archive, fileName: file) != nil else {
+                    try? fm.removeItem(at: fresh)
+                    try fm.createDirectory(at: fresh, withIntermediateDirectories: true)
+                    try fm.moveItem(at: archive, to: fresh.appendingPathComponent(file))
+                    try ItchArchive.replace(target, with: fresh, program: file, oldProgram: oldProgram)
+                    return (try? fm.attributesOfItem(atPath: target.appendingPathComponent(file).path)[.size] as? Int64) ?? upload.size
+                }
                 // An update of a game that was installed by its installer replaces only the
                 // installer: the installer updates the folder itself.
-                let keepGame = setup && record != nil && !wasSetup
+                let keepGame = record != nil && !wasSetup
                 if fm.fileExists(atPath: target.path) && !keepGame { try fm.removeItem(at: target) }
-                let place = setup ? target.appendingPathComponent(ItchSetup.folderName, isDirectory: true) : target
-                if setup, fm.fileExists(atPath: place.path) { try fm.removeItem(at: place) }
+                let place = target.appendingPathComponent(ItchSetup.folderName, isDirectory: true)
+                if fm.fileExists(atPath: place.path) { try fm.removeItem(at: place) }
                 try fm.createDirectory(at: place, withIntermediateDirectories: true)
                 let program = place.appendingPathComponent(file)
                 try fm.moveItem(at: archive, to: program)
@@ -773,6 +796,11 @@ final class ItchTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Senda
                 if downloads[id] != nil { downloads[id]?.state = .paused }
                 ItchLog.event("[itch-download] paused id=\(id)")
             } else {
+                // A damaged archive is fetched again by the next try, not unpacked again.
+                switch error as? ItchArchiveError {
+                case .damaged?, .notZip?: Self.removeFetched(id)
+                default: break
+                }
                 downloads[id]?.state = .failed(error.localizedDescription)
                 handle(error, context: "download id=\(id)", report: false)
             }

@@ -46,6 +46,7 @@ func selftest() {
     check(EpicSavePlanner.decide(device: [:], cloud: nil, baseline: nil) == V.empty, "nothing anywhere: empty")
     check(EpicSavePlanner.decide(device: a, cloud: a, baseline: nil) == V.inSync, "same without a record: in sync")
     check(EpicSavePlanner.decide(device: [:], cloud: a, baseline: nil) == V.download, "empty device, cloud has saves: download")
+    check(EpicSavePlanner.decide(device: [:], cloud: a, baseline: base) == V.download, "saves gone from a synced device: download")
     check(EpicSavePlanner.decide(device: a, cloud: nil, baseline: nil) == V.upload, "no cloud save yet: upload")
     check(EpicSavePlanner.decide(device: a, cloud: b, baseline: nil) == V.conflict, "differ, no record: conflict")
     check(EpicSavePlanner.decide(device: a, cloud: b, baseline: base) == V.download, "only the cloud changed: download")

@@ -389,8 +389,9 @@ enum EpicSavePlanner {
         let cloudMap = cloud ?? [:]
         if device.isEmpty && cloudMap.isEmpty { return .empty }
         if device == cloudMap { return .inSync }
+        // No saves here (reinstalled, or deleted): the cloud's come back, never the other way.
+        if device.isEmpty { return .download }
         guard let baseline else {
-            if device.isEmpty { return .download }
             if cloudMap.isEmpty { return .upload }
             return .conflict
         }

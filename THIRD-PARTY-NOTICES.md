@@ -253,8 +253,7 @@ and the exact source they are built from is tracked here in the same way:
 
 - `build/ffmpeg/src/ffmpeg-7.1.5.tar.xz` -- the unmodified upstream release
   from `ffmpeg.org`
-- `build/ffmpeg/src/SHA256SUMS` -- its checksum
-  (`733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1`), which
+- `build/ffmpeg/src/SHA256SUMS` -- its checksum, which
   every run of the build script verifies before extracting
 - `build/ffmpeg/build.sh` -- the exact build machinery and configure flags. No
   patches are applied, and the script needs no network.

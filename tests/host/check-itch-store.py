@@ -253,7 +253,8 @@ struct Checks {
         else { require(false, "UTF-8 names: \(unicode.0)") }
 
         for (name, label) in [("crc", "a damaged CRC"), ("traversal", "a name that leaves the folder"), ("absolute", "an absolute name"),
-                              ("case", "two names that differ only in case"), ("symlink", "a symbolic link"), ("truncated", "a cut-off archive")] {
+                              ("case", "two names that differ only in case"), ("symlink", "a symbolic link"), ("truncated", "a cut-off archive"),
+                              ("overflow", "a directory offset near 2^64")] {
             // An install folder from before stays when the unpack fails.
             let target = work.appendingPathComponent("out-" + name, isDirectory: true)
             try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
@@ -265,6 +266,38 @@ struct Checks {
                     && !FileManager.default.fileExists(atPath: work.appendingPathComponent("evil.txt").path),
                     "\(label) stops the unpack and the old folder stays (\(result))")
         }
+
+        // An update keeps what the game wrote, drops what only the old build brought, and follows a renamed folder.
+        func put(_ root: URL, _ files: [String: String]) throws {
+            for (path, text) in files {
+                let url = root.appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: url)
+            }
+        }
+        func text(_ path: String) -> String? { try? String(contentsOf: work.appendingPathComponent("game/" + path), encoding: .utf8) }
+        let game = work.appendingPathComponent("game", isDirectory: true), fresh = work.appendingPathComponent(".game.new", isDirectory: true)
+        try put(fresh, ["G 1.0/G.exe": "1", "G 1.0/old.pak": "1", "G 1.0/config.ini": "1"])
+        try ItchArchive.replace(game, with: fresh, program: "G 1.0/G.exe", oldProgram: nil)
+        for version in ["1.1", "1.2"] {   // twice: a save kept once is kept again
+            let old = version == "1.1" ? "1.0" : "1.1"
+            if old == "1.0" { try put(game, ["G 1.0/save/file1.sav": "mine", "G 1.0/config.ini": "changed"]) }
+            try put(fresh, ["G \(version)/G.exe": version, "G \(version)/config.ini": version])
+            try ItchArchive.replace(game, with: fresh, program: "G \(version)/G.exe", oldProgram: "G \(old)/G.exe")
+            require(text("G \(version)/save/file1.sav") == "mine", "an update keeps the saves (\(version))")
+            require(text("G \(version)/config.ini") == version && text("G \(version)/old.pak") == nil && text("G \(old)/G.exe") == nil,
+                    "an update replaces the build's own files (\(version))")
+        }
+        // Installed before the list was kept: what changed well after the program was unpacked.
+        try FileManager.default.removeItem(at: game)
+        try put(game, ["G.exe": "1", "old.pak": "1", "late.sav": "mine"])
+        for name in ["G.exe", "old.pak"] {
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-86_400)],
+                                                  ofItemAtPath: game.appendingPathComponent(name).path)
+        }
+        try put(fresh, ["G.exe": "2"])
+        try ItchArchive.replace(game, with: fresh, program: "G.exe", oldProgram: "G.exe")
+        require(text("G.exe") == "2" && text("late.sav") == "mine" && text("old.pak") == nil, "an older install's saves stay too")
         if failures > 0 { print("FAILURES: \(failures)"); exit(1) }
         print("PASS: all itch.io Swift checks")
     }
@@ -300,6 +333,10 @@ def make_archives(work):
         end[10:12] = b'\xff\xff'; end[8:10] = b'\xff\xff'; end[12:16] = b'\xff\xff\xff\xff'; end[16:20] = b'\xff\xff\xff\xff'
         data = data[:eocd] + z64 + loc + end
         (work / 'zip64.zip').write_bytes(bytes(data))
+    data = bytearray((work / 'zip64.zip').read_bytes())
+    end64 = data.rfind(b'PK\x06\x06')
+    data[end64 + 48:end64 + 56] = b'\xff' * 8
+    (work / 'overflow.zip').write_bytes(bytes(data))
     with zipfile.ZipFile(work / 'unicode.zip', 'w') as z:
         z.writestr('Jeu/Données/é.txt', 'ok')
     with zipfile.ZipFile(work / 'crc.zip', 'w') as z:

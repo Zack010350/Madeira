@@ -231,11 +231,13 @@ struct SaveZipReader {
 enum SaveBackup {
     /// Folders under each C:\users\<name> that hold saves and settings.
     static let roots = ["Documents", "Saved Games", "AppData/Roaming", "AppData/LocalLow", "AppData/Local"]
-    /// Folder names that are caches or Windows' own files, never saves.
-    /// "steam" and "htmlcache": the Steam client Madeira Dock runs keeps its sign-in
-    /// state (local.vdf) and web cookies under AppData\Local\Steam; never in a backup.
-    static let skipped: Set<String> = ["madeira", "temp", "shadercache", "d3dscache", "nvidia", "microsoft",
-                                       "cache", "caches", "crashdumps", "logs", "webcache", "steam", "htmlcache"]
+    /// Folder names that are caches, never saves.
+    static let skipped: Set<String> = ["shadercache", "d3dscache", "cache", "caches", "crashdumps", "logs", "webcache", "htmlcache"]
+    /// Folders right under a root that belong to Windows, a driver or a client. A game's
+    /// own folder may use these names deeper down.
+    /// "steam": the Steam client Madeira Dock runs keeps its sign-in state (local.vdf)
+    /// and web cookies under AppData\Local\Steam; never in a backup.
+    static let skippedAtTop: Set<String> = ["madeira", "temp", "nvidia", "microsoft", "steam"]
     static let maxFile = 256 << 20
     static let maxTotal: UInt64 = 3_500 << 20
 
@@ -263,13 +265,15 @@ enum SaveBackup {
                 while let rel = e.nextObject() as? String {
                     let type = e.fileAttributes?[.type] as? FileAttributeType
                     if type == .typeDirectory {
-                        if skipped.contains((rel as NSString).lastPathComponent.lowercased()) { e.skipDescendants() }
+                        if skipped.contains((rel as NSString).lastPathComponent.lowercased()) || skippedAtTop.contains(rel.lowercased()) {
+                            e.skipDescendants()
+                        }
                         continue
                     }
                     guard type == .typeRegular else { continue }   // links are not followed
                     let size = (e.fileAttributes?[.size] as? NSNumber)?.intValue ?? 0
                     if size > maxFile || zip.offset + UInt64(size) > maxTotal || zip.count >= SaveZipWriter.maxEntries { leftOut += 1; continue }
-                    guard let data = try? Data(contentsOf: dir.appendingPathComponent(rel)) else { continue }
+                    guard let data = try? Data(contentsOf: dir.appendingPathComponent(rel)) else { leftOut += 1; continue }
                     try zip.add(name: base + "/" + rel, data: data)
                 }
             }
@@ -335,7 +339,7 @@ struct SavesSection: View {
                         switch r {
                         case .success(let b):
                             message = "\(b.files) files, \(ByteCountFormatter.string(fromByteCount: Int64(b.bytes), countStyle: .file))"
-                                + (b.leftOut > 0 ? "; \(b.leftOut) very large files left out" : "")
+                                + (b.leftOut > 0 ? "; \(b.leftOut) files left out (very large or unreadable)" : "")
                             shareURL = b.url
                         case .failure(let e):
                             message = e.localizedDescription

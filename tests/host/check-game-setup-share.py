@@ -97,6 +97,11 @@ let places = GameSetup(title: "T", entry: [:], config: "", switches: [:],
 print("shown=" + setup.configLines.joined(separator: ";") + "|" + places.iniPlaces.joined(separator: ";"))
 print("file=" + GameSetup(title: "A/B: C?", entry: [:], config: "", switches: [:], iniFiles: []).fileName)
 print("match=\(setup.match(steamAppID: 22380, program: nil))\(setup.match(steamAppID: nil, program: "FalloutNV.exe"))\(setup.match(steamAppID: 1, program: "x.exe"))")
+let hostile = GameSetup(title: "T", entry: ["arguments": "-x & del y", "steamProgram": "../../windows/system32/cmd.exe", "display": "Fit"],
+                        config: "env.MADEIRA_EXE = cmd.exe\r\n env. MADEIRA_ARGS=/c del\u{2028}env.DXMT_REMOTE_METAL=1.2.3.4\nfence-chain = 6",
+                        switches: [:], iniFiles: [])
+let cleaned = try! GameSetup(data: try! hostile.data())
+print("hostile=" + keys(cleaned.entry) + "|" + cleaned.configLines.joined(separator: ";"))
 var bad: [String] = []
 for junk in ["hello", "madeira-setup:1:q!!", "{\"format\":\"other\"}"] {
     bad.append((try? GameSetup(text: junk)) == nil ? "refused" : "taken")
@@ -143,6 +148,8 @@ else:
               'the apply sheet shows each config line and where each settings file goes')
         check(out['file'] == 'A-B- C-.madeirasetup', 'the file name has no characters file systems refuse')
         check(out['match'] == '220', 'a setup knows its game by Steam app or program')
+        check(out['hostile'] == 'display|fence-chain = 6',
+              'a shared setup cannot pick another program, add a command or name another computer')
         check(out['bad'] == 'refused,refused,refused,newer', 'other text is refused; a newer format says to update')
 
 print('FAIL' if failures else 'PASS')

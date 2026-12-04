@@ -99,7 +99,7 @@ enum ItchArchive {
             guard u32(record, 0) == 0x06064b50 else { throw ItchArchiveError.damaged("zip64-end") }
             count = u64(record, 32); directorySize = u64(record, 40); directoryOffset = u64(record, 48)
         }
-        guard count <= 1_000_000, directorySize <= 512 << 20, directoryOffset + directorySize <= length else {
+        guard count <= 1_000_000, directorySize <= 512 << 20, directorySize <= length, directoryOffset <= length - directorySize else {
             throw ItchArchiveError.damaged("directory")
         }
         let directory = try read(handle, at: directoryOffset, count: Int(directorySize))
@@ -136,6 +136,8 @@ enum ItchArchive {
                 extra += 4 + length
             }
             cursor = next
+            // No real game file is over 1 TB; with these limits no later sum overflows.
+            guard compressed <= length, local <= length, size <= 1 << 40 else { throw ItchArchiveError.damaged("entry") }
             guard flags & 1 == 0 else { throw ItchArchiveError.unsupported("encrypted files") }
             let directoryEntry = raw.hasSuffix("/") || raw.hasSuffix("\\")
             // Unix "made by" with a link mode: a symbolic link.
@@ -399,6 +401,55 @@ extension ItchArchive {
         if isZip(archive) { return try unpack(archive, to: destination, progress: progress) }
         if is7z(archive) { return try unpack7z(archive, to: destination, progress: progress) }
         return nil
+    }
+
+    /// The names of an installed build's own files, one per line, in its folder.
+    static let listName = ".madeira-files"
+
+    /// The files under `folder`, relative to it.
+    private static func files(in folder: URL) -> [String] {
+        guard let walker = FileManager.default.enumerator(atPath: folder.path) else { return [] }
+        var out: [String] = []
+        while let path = walker.nextObject() as? String {
+            if walker.fileAttributes?[.type] as? FileAttributeType == .typeRegular { out.append(path) }
+        }
+        return out
+    }
+
+    /// Puts an unpacked build in the game's folder. `oldProgram` (an update): the files
+    /// the game made beside it since (saves, settings) come along; what the old build
+    /// brought itself goes, and the new build's own files win.
+    static func replace(_ destination: URL, with fresh: URL, program: String?, oldProgram: String?) throws {
+        let fm = FileManager.default
+        var shipped = Set(files(in: fresh).map { $0.lowercased() })
+        shipped.insert(listName)
+        try Data(shipped.joined(separator: "\n").utf8).write(to: fresh.appendingPathComponent(listName))
+        if let oldProgram {
+            let before = (try? String(contentsOf: destination.appendingPathComponent(listName), encoding: .utf8))
+                .map { Set($0.components(separatedBy: "\n")) }
+            func changed(_ path: String) -> Date {
+                (try? fm.attributesOfItem(atPath: destination.appendingPathComponent(path).path)[.modificationDate] as? Date) ?? .distantPast
+            }
+            // shortcut: an install from before the list keeps what changed over 10 minutes
+            // after its program was unpacked; its next update has the list.
+            let unpacked = changed(oldProgram).addingTimeInterval(600)
+            // "Game 1.0/save" belongs in "Game 1.1/save" when the build's folder has a new name.
+            let oldRoot = (oldProgram as NSString).deletingLastPathComponent
+            let newRoot = ((program ?? oldProgram) as NSString).deletingLastPathComponent
+            for file in files(in: destination) {
+                if let before { if before.contains(file.lowercased()) { continue } } else if changed(file) <= unpacked { continue }
+                var path = file
+                if !oldRoot.isEmpty, file.hasPrefix(oldRoot + "/") {
+                    path = (newRoot as NSString).appendingPathComponent(String(file.dropFirst(oldRoot.count + 1)))
+                }
+                guard !shipped.contains(path.lowercased()) else { continue }
+                let place = fresh.appendingPathComponent(path)
+                try fm.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.copyItem(at: destination.appendingPathComponent(file), to: place)
+            }
+        }
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        try fm.moveItem(at: fresh, to: destination)
     }
 
     /// Archives inside an unpacked download: some itch.io builds are a .zip that holds

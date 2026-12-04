@@ -146,7 +146,6 @@ CONFIG_ARGS=(
     --disable-debug
 )
 
-mkdir -p "$BUILD"
 STAMP="$BUILD/madeira-configure.args"
 WANT_STAMP="$(printf '%s\n' "$GOT" "${CONFIG_ARGS[@]}")"
 if [ $RECONFIGURE -eq 0 ] && [ -f "$BUILD/config.h" ] && [ "$(cat "$STAMP" 2>/dev/null)" != "$WANT_STAMP" ]; then
@@ -155,10 +154,11 @@ if [ $RECONFIGURE -eq 0 ] && [ -f "$BUILD/config.h" ] && [ "$(cat "$STAMP" 2>/de
 fi
 if [ $RECONFIGURE -eq 1 ] || [ ! -f "$BUILD/config.h" ]; then
     echo "=== configuring ffmpeg-$FFMPEG_VERSION ==="
-    cd "$BUILD"
     # A reconfigure over an old tree keeps stale objects of components that
     # are now disabled; start clean.
-    [ ! -f Makefile ] || make distclean > /dev/null 2>&1
+    rm -rf "$BUILD"
+    mkdir -p "$BUILD"
+    cd "$BUILD"
     "$SRC/configure" "${CONFIG_ARGS[@]}" > "$OBJ_DIR/configure.log" 2>&1 \
         || { echo "configure failed; see $OBJ_DIR/configure.log" >&2; exit 1; }
     printf '%s' "$WANT_STAMP" > "$STAMP"

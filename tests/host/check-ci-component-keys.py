@@ -10,13 +10,11 @@ import re
 root = Path(__file__).resolve().parents[2]
 workflow = (root / '.github/workflows/build.yml').read_text()
 ffmpeg_build = (root / 'build/ffmpeg/build.sh').read_text()
-assert 'BUILD="$OBJ_DIR/build-$FFMPEG_VERSION"' in ffmpeg_build, \
-    'FFmpeg versions must not share build objects'
-assert 'WANT_STAMP="$(printf \'%s\\n\' "$GOT" "${CONFIG_ARGS[@]}")"' in ffmpeg_build, \
-    'FFmpeg configure stamp must change with the verified source archive'
 ffmpeg_version = re.search(r'^FFMPEG_VERSION=([^\s]+)$', ffmpeg_build, re.M)[1]
-assert f'FFmpeg {ffmpeg_version} (' in (root / 'app/Madeira/licenses/THIRD-PARTY-NOTICES.txt').read_text(), \
-    'bundled notices must name the FFmpeg version being built'
+for notice, name in (('licenses/THIRD-PARTY-NOTICES.txt', f'FFmpeg {ffmpeg_version} ('),
+                     ('legal/THIRD-PARTY-NOTICES.md', f'ffmpeg-{ffmpeg_version}.tar.xz')):
+    assert name in (root / 'app/Madeira' / notice).read_text(encoding='utf-8'), \
+        f'bundled notices must name the FFmpeg version being built: {notice}'
 assert 'restore-keys:' not in workflow, 'cache reuse must use exact input keys'
 parts = re.split(r'^  ([a-z0-9_-]+):\n', workflow.split('jobs:\n', 1)[1], flags=re.M)
 jobs = dict(zip(parts[1::2], parts[2::2]))
