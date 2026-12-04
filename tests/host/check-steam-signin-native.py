@@ -132,6 +132,7 @@ func bytes(_ s: String) -> [UInt8] { Array(s.utf8) }
 /// Stub transport: records the request and answers with the queued response.
 final class StubProtocol: URLProtocol {
     nonisolated(unsafe) static var status = 200
+    nonisolated(unsafe) static var drops = 0
     nonisolated(unsafe) static var eresult: String? = "1"
     nonisolated(unsafe) static var body = Data()
     nonisolated(unsafe) static var lastURL: URL?
@@ -140,6 +141,11 @@ final class StubProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
+        if Self.drops > 0 {
+            Self.drops -= 1
+            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
         Self.lastURL = request.url; Self.lastMethod = request.httpMethod
         if let body = request.httpBody { Self.lastBody = body }
         else if let stream = request.httpBodyStream {
@@ -248,6 +254,9 @@ func expectError(_ expected: SteamError, _ label: String, _ run: () async throws
         StubProtocol.body = Data([0x08, 0x01])
         let ok = try await SteamAuthAPI.call("PollAuthSessionStatus", body: Data([0xfb, 0xff]))
         require(ok == Data([0x08, 0x01]), "eresult 1 returns the body")
+        StubProtocol.drops = 2
+        let resumed = try await SteamAuthAPI.poll(Data([0xfb, 0xff]))
+        require(resumed == Data([0x08, 0x01]), "a poll cut by switching apps is asked again")
         require(StubProtocol.lastMethod == "POST" && StubProtocol.lastURL?.absoluteString == "https://api.steampowered.com/IAuthenticationService/PollAuthSessionStatus/v1/",
                 "POST to the IAuthenticationService method")
         let form = StubProtocol.lastBody.map { String(decoding: $0, as: UTF8.self) } ?? ""

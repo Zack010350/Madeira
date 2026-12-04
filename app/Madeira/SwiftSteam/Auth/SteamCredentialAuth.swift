@@ -115,7 +115,7 @@ class SteamCredentialAuth {
             pollRequest.clientID = clientID
             pollRequest.requestID = requestIDData
 
-            let responseData = try await SteamAuthAPI.call("PollAuthSessionStatus", body: pollRequest.serialize())
+            let responseData = try await SteamAuthAPI.poll(pollRequest.serialize())
             let pollResponse = try CAuthentication_PollAuthSessionStatus_Response.deserialize(from: responseData)
 
             if pollResponse.newClientID != 0 {

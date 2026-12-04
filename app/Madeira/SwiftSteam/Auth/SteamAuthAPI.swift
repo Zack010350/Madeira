@@ -54,6 +54,19 @@ enum SteamAuthAPI {
         return data
     }
 
+    /// One poll of a sign-in that waits for the user. iOS cuts the request when they
+    /// switch to the Steam app to approve it: ask again instead of ending the sign-in.
+    static func poll(_ body: Data) async throws -> Data {
+        for _ in 0..<20 {
+            do {
+                return try await call("PollAuthSessionStatus", body: body)
+            } catch let error as URLError where [.networkConnectionLost, .notConnectedToInternet, .timedOut].contains(error.code) {
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        return try await call("PollAuthSessionStatus", body: body)
+    }
+
     /// EResult values Steam returns from the authentication service.
     static func error(for code: UInt32) -> SteamError {
         switch code {
