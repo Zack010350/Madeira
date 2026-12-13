@@ -3521,14 +3521,16 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
             ios_slice = (d && *d == '1');
         }
         /* game mode: the thread that shows a launcher / message box over
-         * the game slices too (driver_ios.c winios_input_wake_thread) */
-        if (!ios_slice && !winios_input_wake_thread())
+         * the game (or waits while Winios is pacing a mouse release / paste)
+         * slices too (driver_ios.c winios_input_wake_thread) */
+        for (;;)
         {
-            do ret = NtWaitForMultipleObjects( count, handles, type, !!(flags & MWMO_ALERTABLE), abs );
-            while (ret == count - 1 && !process_driver_events( QS_ALLINPUT, wake_mask, changed_mask ));
-        }
-        else for (;;)
-        {
+            if (!ios_slice && !winios_input_wake_thread())
+            {
+                do ret = NtWaitForMultipleObjects( count, handles, type, !!(flags & MWMO_ALERTABLE), abs );
+                while (ret == count - 1 && !process_driver_events( QS_ALLINPUT, wake_mask, changed_mask ));
+                break;
+            }
             LARGE_INTEGER slice_time, snow, *slice;
 
             slice = get_nt_timeout( &slice_time, 16 );

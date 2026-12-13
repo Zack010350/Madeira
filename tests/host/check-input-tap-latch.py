@@ -98,17 +98,20 @@ int main(void) {
     winios_q_push_ev(WINIOS_EV_MOUSE, 500, 400, F_LUP, 0);
     assert(winios_drain_input() == TRUE);
     assert(mouse_n == 1 && mouse_log[0].flags == F_LDOWN);
+    assert(winios_has_pending_paced_input() == 1);
 
-    // 20 ms later: still paced, must NOT deliver LUP yet.
+    // 20 ms later: still paced, must NOT deliver LUP yet; pending wakeup remains armed.
     atomic_fetch_add(&test_ns, 20000000UL);
     assert(winios_drain_input() == FALSE);
     assert(mouse_n == 1);
+    assert(winios_has_pending_paced_input() == 1);
 
-    // 45 ms total after LDOWN: LUP drains cleanly.
+    // 45 ms total after LDOWN: LUP drains cleanly and clears pending wakeup.
     atomic_fetch_add(&test_ns, 25000000UL);
     assert(winios_drain_input() == TRUE);
     assert(mouse_n == 2 && mouse_log[1].flags == F_LUP);
     assert(mouse_log[1].at - mouse_log[0].at >= 0.040);
+    assert(winios_has_pending_paced_input() == 0);
 
     // 2. Right click and middle click follow the same rule.
     mouse_n = 0;
@@ -152,6 +155,24 @@ int main(void) {
     winios_q_push_ev(WINIOS_EV_MOUSE, 50, 50, F_LDOWN, 0);
     winios_q_push_ev(WINIOS_EV_MOUSE, 50, 50, F_RUP, 0);
     assert(winios_drain_input() == TRUE && mouse_n == 2);
+    assert(winios_has_pending_paced_input() == 0);
+
+    // 6. Flushed tap release followed immediately by cursor move preserves FIFO:
+    //    MOVE must NOT overtake paced LUP (zero micro-drag) and drains right after LUP.
+    mouse_n = 0;
+    atomic_store(&test_ns, 7000000000UL);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 100, 100, F_LDOWN, 0);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 100, 100, F_LUP, 0);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 140, 160, F_MOVE | F_ABS, 0);
+    assert(winios_drain_input() == TRUE && mouse_n == 1 && mouse_log[0].flags == F_LDOWN);
+    assert(winios_has_pending_paced_input() == 1);
+    atomic_fetch_add(&test_ns, 20000000UL);
+    assert(winios_drain_input() == FALSE && mouse_n == 1);
+    atomic_fetch_add(&test_ns, 25000000UL);
+    assert(winios_drain_input() == TRUE && mouse_n == 3);
+    assert(mouse_log[1].flags == F_LUP && mouse_log[1].x == 100 && mouse_log[1].y == 100);
+    assert(mouse_log[2].flags == (F_MOVE | F_ABS) && mouse_log[2].x == 140 && mouse_log[2].y == 160);
+    assert(winios_has_pending_paced_input() == 0);
 
     puts("PASS: Winios mouse click pacing splits quick taps >=40ms without delaying drags or moves");
     return 0;
@@ -228,8 +249,15 @@ check(
     'TouchPadView wires TouchTapLatch on touchesEnded and cancels pending latches on teardown/cancel',
 )
 check(
-    'postTrackpadClick(' in content_view and 'asyncAfter(deadline: .now() +' in content_view,
-    'ContentView schedules delayed release for synthetic trackpad clicks',
+    'postTrackpadClick(' in content_view and 'asyncAfter(deadline: .now() +' in content_view
+    and 'flushPendingTrackpadClicks()' in content_view and 'DispatchWorkItem' in content_view,
+    'ContentView schedules delayed trackpad click release and flushes pending clicks before cursor movement',
+)
+driver_ios = (root / 'build/win32u-unix/driver_ios.c').read_text(encoding='utf-8')
+message_ios = (root / 'build/win32u-unix/message_ios.c').read_text(encoding='utf-8')
+check(
+    'winios_has_pending_paced_input' in driver_ios and 'winios_input_wake_thread()' in message_ios,
+    'win32u wait_message wakes idle GetMessage threads while Winios has pending paced input',
 )
 
 print('PASS' if failures == 0 else f'FAIL ({failures})')

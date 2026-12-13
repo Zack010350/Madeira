@@ -283,7 +283,7 @@ struct BufferInfo {
 
 struct Device {
   bool bc_support = true;
-  bool fail_next_new_buffer = false;
+  int fail_new_buffer_count = 0;
   int new_buffer_calls = 0;
   size_t last_new_buffer_len = 0;
 
@@ -291,8 +291,8 @@ struct Device {
   Reference<Buffer> newBuffer(const BufferInfo &info) {
     ++new_buffer_calls;
     last_new_buffer_len = info.length;
-    if (fail_next_new_buffer) {
-      fail_next_new_buffer = false;
+    if (fail_new_buffer_count > 0) {
+      --fail_new_buffer_count;
       return Reference<Buffer>();
     }
     return Reference<Buffer>(g_objs.create());
@@ -445,6 +445,7 @@ public:
   int encoded_clear_count = 0;
   int fail_gpu_heap_times = 0;
   int fail_retain_times = 0;
+  int fail_cpu_heap_times = 0;
   WMT::Reference<WMT::Buffer> fake_upload_buf;
   std::vector<EncodedRecord> encoded_blits;
 
@@ -480,6 +481,10 @@ public:
 
   template <typename T>
   T *allocateCpuHeap() {
+    if (fail_cpu_heap_times > 0) {
+      --fail_cpu_heap_times;
+      return nullptr;
+    }
     constexpr size_t size = sizeof(T);
     constexpr size_t alignment = alignof(T);
     size_t adjustment = align_forward_adjustment((void *)cpu_command_heap_offset, alignment);
@@ -683,12 +688,43 @@ int main() {
     assert(copy_count == 5);
     assert(fill_count == 3);
 
-    // OOM on growth must not leave an uninitialized fill command linked
+    // Transient 1-shot OOM on growth must not leave an uninitialized fill command linked
     init.poisonCpuHeap(0xCC, 0xDEAD0002ULL);
-    init.device_.fail_next_new_buffer = true;
+    init.device_.fail_new_buffer_count = 1;
     dxmt::Texture huge; huge.w = 512; huge.h = 512; huge.d = 1;
     init.initWithZero(&huge, &talloc, 0, 0);
     init.flushInternal(); // must not crash on any uninitialized fill command
+    assert(g_census_bytes == init.zero_buffer_census_);
+
+    // Persistent 4-attempt OOM must terminate cleanly, zero census/size, and link nothing
+    size_t blits_before_oom = init.encoded_blits.size();
+    init.poisonCpuHeap(0xDD, 0xDEAD0003ULL);
+    init.device_.fail_new_buffer_count = 4;
+    dxmt::Texture giant; giant.w = 1024; giant.h = 1024; giant.d = 1;
+    init.initWithZero(&giant, &talloc, 0, 0);
+    assert(init.device_.fail_new_buffer_count == 0);
+    assert(init.zero_buffer_size_ == 0);
+    assert(init.zero_buffer_census_ == 0);
+    assert(g_census_bytes == 0);
+    init.flushInternal();
+    assert(init.encoded_blits.size() == blits_before_oom);
+
+    // If allocateBlit(&fill) fails even after retry, zero_buffer_size_ must stay 0 while
+    // census still accurately tracks the live Metal buffer allocation.
+    init.fail_cpu_heap_times = 2;
+    auto unzeroed = init.allocateZeroBuffer(4096);
+    assert(!unzeroed);
+    assert(init.zero_buffer_size_ == 0);
+    assert(init.zero_buffer_census_ >= 4096);
+    assert(g_census_bytes == init.zero_buffer_census_);
+
+    // Recovery after OOM / failed fill must grow cleanly and reconcile census.
+    dxmt::Texture recover; recover.w = 64; recover.h = 64; recover.d = 1;
+    init.initWithZero(&recover, &talloc, 0, 0);
+    init.flushInternal();
+    assert(init.zero_buffer_size_ >= 64 * 64 * 4);
+    assert(g_census_bytes == init.zero_buffer_census_);
+    assert(init.encoded_blits.size() == blits_before_oom + 2);
   }
 
   assert(g_objs.retain_uaf == 0 && g_objs.release_uaf == 0);

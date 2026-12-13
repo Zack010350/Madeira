@@ -896,6 +896,7 @@ static pthread_mutex_t g_input_drain_lock = PTHREAD_MUTEX_INITIALIZER;
 static double g_text_ready_at;
 static unsigned int g_text_paced_generation;
 static double g_mouse_up_ready_at[3]; /* L, R, M button release pacing */
+static _Atomic int g_input_paced_pending;
 
 int winios_try_post_text(unsigned int scalar, int vk, int shift, int interval_ms) {
     if (interval_ms < 1) interval_ms = 1;
@@ -977,6 +978,7 @@ void winios_post_key(int vk, int down) {
 static BOOL winios_drain_input(void) {
     if (pthread_mutex_trylock(&g_input_drain_lock)) return FALSE;
     BOOL drained = FALSE;
+    BOOL paced_pending = FALSE;
     for (;;) {
         winios_input_event_t e;
         pthread_mutex_lock(&g_input_q.lock);
@@ -987,6 +989,7 @@ static BOOL winios_drain_input(void) {
         e = g_input_q.buf[g_input_q.tail];
         if (e.type == WINIOS_EV_TEXT && e.data == atomic_load(&g_text_generation)
             && e.data == g_text_paced_generation && CACurrentMediaTime() < g_text_ready_at) {
+            paced_pending = TRUE;
             pthread_mutex_unlock(&g_input_q.lock);
             break; /* Never catch up a delayed queue as a burst of keystrokes. */
         }
@@ -996,6 +999,7 @@ static BOOL winios_drain_input(void) {
             if (((e.flags & WINIOS_MOUSE_LEFTUP) && now < g_mouse_up_ready_at[0]) ||
                 ((e.flags & WINIOS_MOUSE_RIGHTUP) && now < g_mouse_up_ready_at[1]) ||
                 ((e.flags & WINIOS_MOUSE_MIDDLEUP) && now < g_mouse_up_ready_at[2])) {
+                paced_pending = TRUE;
                 pthread_mutex_unlock(&g_input_q.lock);
                 break; /* Hold button release until the press spans a game frame. */
             }
@@ -1032,8 +1036,13 @@ static BOOL winios_drain_input(void) {
         }
         drained = TRUE;
     }
+    atomic_store_explicit(&g_input_paced_pending, paced_pending ? 1 : 0, memory_order_release);
     pthread_mutex_unlock(&g_input_drain_lock);
     return drained;
+}
+
+int winios_has_pending_paced_input(void) {
+    return atomic_load_explicit(&g_input_paced_pending, memory_order_acquire);
 }
 
 BOOL winios_pProcessEvents(DWORD mask) {

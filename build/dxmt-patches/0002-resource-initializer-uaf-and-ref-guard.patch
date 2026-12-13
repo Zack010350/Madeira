@@ -131,7 +131,7 @@ index ec69d48..2051f6b 100644
      }
  
      /* MADEIRA (ml1490): with DXMT_ZERO_BUFFER_POW2, grow to the next power of
-@@ -768,10 +761,22 @@ ResourceInitializer::allocateZeroBuffer(size_t size) {
+@@ -768,10 +761,23 @@ ResourceInitializer::allocateZeroBuffer(size_t size) {
      if (zero_buffer_census_)
        mem_census_sub(MEMOWN_INIT_UPLOAD, zero_buffer_census_);
      zero_buffer_ = device_.newBuffer(buffer_info);
@@ -142,7 +142,8 @@ index ec69d48..2051f6b 100644
 +    }
      mem_census_add(MEMOWN_INIT_UPLOAD, buffer_info.length);  /* ml677 */
      zero_buffer_census_ = buffer_info.length;
-     zero_buffer_size_ = length;
+-    zero_buffer_size_ = length;
++    zero_buffer_size_ = 0;
  
 +    wmtcmd_blit_fillbuffer *fill = nullptr;
 +    if (!allocateBlit(&fill)) {
@@ -151,6 +152,7 @@ index ec69d48..2051f6b 100644
 +        return {};
 +    }
 +
++    zero_buffer_size_ = length;
      fill->type = WMTBlitCommandFillBuffer;
      fill->buffer = zero_buffer_;
      /* ml1168: fill everything that zero_buffer_size_ now promises. With the

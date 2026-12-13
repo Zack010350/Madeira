@@ -55,6 +55,7 @@ static WCHAR driver_load_error[80];
  * a missing impl resolves to NULL and SET_USER_FUNC falls back. */
 extern BOOL winios_pCreateWindow( HWND hwnd ) __attribute__((weak));
 extern BOOL winios_pProcessEvents( DWORD mask ) __attribute__((weak));
+extern int winios_has_pending_paced_input( void ) __attribute__((weak));
 extern void winios_pSetCursor( HWND hwnd, HCURSOR cursor ) __attribute__((weak));
 extern void winios_pDestroyCursorIcon( HCURSOR cursor ) __attribute__((weak));
 extern void winios_pDestroyWindow( HWND hwnd ) __attribute__((weak));
@@ -744,7 +745,8 @@ static __thread int winios_thread_shows_dialog;
 
 int winios_input_wake_thread(void)
 {
-    return winios_thread_shows_dialog;
+    return winios_thread_shows_dialog ||
+           (winios_has_pending_paced_input && winios_has_pending_paced_input());
 }
 
 static void winios_note_dialog_thread( HWND hwnd, const RECT *visible )
