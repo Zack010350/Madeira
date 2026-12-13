@@ -567,6 +567,20 @@ final class MetalBackedView: UIView {
         postSurfacePointer(Int32(Self.cursor.x), Int32(Self.cursor.y), flags, data: UInt32(bitPattern: data))
     }
 
+    private func postTrackpadClick(_ down: UInt32, _ up: UInt32) {
+        postPointer(down)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
+            if let self {
+                self.postPointer(up)
+            } else {
+                let x = Int32(MetalBackedView.cursor.x), y = Int32(MetalBackedView.cursor.y)
+                if let event = HardwareInput.shared.surfacePointerEvent(x: x, y: y, flags: up, data: 0) {
+                    winios_pointer(event.x, event.y, event.flags, event.data)
+                }
+            }
+        }
+    }
+
     private func postSurfacePointer(_ x: Int32, _ y: Int32, _ flags: UInt32, data: UInt32 = 0) {
         guard let event = HardwareInput.shared.surfacePointerEvent(x: x, y: y, flags: flags, data: data) else { return }
         winios_pointer(event.x, event.y, event.flags, event.data)
@@ -773,8 +787,7 @@ final class MetalBackedView: UIView {
             if activeTouches(event).isEmpty {
                 if !twoFingerMoved && now - twoFingerStartTime < 0.40
                     && !InputSettings.shared.relative {   // ml643: see touchesBegan
-                    postPointer(F_RDOWN)
-                    postPointer(F_RUP)
+                    postTrackpadClick(F_RDOWN, F_RUP)
                 }
                 twoFingerActive = false
             }
@@ -797,8 +810,7 @@ final class MetalBackedView: UIView {
         // weapon. Left/right click are on-screen buttons there instead.
         if !movedBeyondSlop && now - touchStartTime < 0.5 && !InputSettings.shared.relative {
             fputs("[trackpad] ended: click\n", stderr)
-            postPointer(F_LDOWN)
-            postPointer(F_LUP)
+            postTrackpadClick(F_LDOWN, F_LUP)
         }
     }
 

@@ -79,8 +79,9 @@ enum ClaudeHelp {
         }
         // The logs are shared where they are: they can be tens of MB.
         // The last log with a game in it, then this run's log (a session may be
-        // running or just ended). madeira-log.prev.txt is often a run with no game.
-        for log in [LogSummary.fileName, LogSummary.gameLogName, "madeira-log.txt"] {
+        // running or just ended), and madeira-log.prev.txt so relaunching Madeira
+        // after a native crash still shares the crashing run's log.
+        for log in [LogSummary.fileName, LogSummary.gameLogName, "madeira-log.txt", "madeira-log.prev.txt"] {
             let url = docs.appendingPathComponent(log)
             if fm.fileExists(atPath: url.path) { out.append(url) }
         }

@@ -86,7 +86,7 @@ pages = (app / 'SettingsPages.swift').read_text(encoding='utf-8')
 check(pages.count('ClaudeHelpButton(entry: nil)') == 1, 'the Advanced settings page offers Get Help from Claude under Diagnostics')
 check('GameProfile(windowsPath: entry.windowsPath).text' in helper and 'LibraryPrefs.sharedSwitches(entry.windowsPath)' in helper,
       "the game's file holds its own config and its Game details switches")
-for log in ('LogSummary.fileName', 'LogSummary.gameLogName', '"madeira-log.txt"', 'MadeiraConfig.fileName'):
+for log in ('LogSummary.fileName', 'LogSummary.gameLogName', '"madeira-log.txt"', '"madeira-log.prev.txt"', 'MadeiraConfig.fileName'):
     check(log in helper, f'the share includes {log}')
 summary = (app / 'LogSummary.swift').read_text(encoding='utf-8')
 check('static let gameLogName = "madeira-last-game-log.txt"' in summary and

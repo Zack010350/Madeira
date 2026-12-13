@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 mugnimaestra
+# Madeira Converter Exception: see LICENSE-EXCEPTION.md
+"""Verify trackpad click frame pacing (Winios.m + ContentView.swift) and virtual
+Xbox touch button minimum press latch (TouchGamepad.swift).
+
+Unreal Engine's DeviceButtonState requires distinct pressed and released frames.
+Quick taps (< 30 ms at 30 fps) or same-frame F_LDOWN + F_LUP drains collapse
+into a single tick and can soft-lock tutorial/dialogue prompts.
+
+Checks:
+1. Compiles the production Winios.m input ring + winios_drain_input() on host
+   and verifies:
+   - Back-to-back LEFTDOWN+LEFTUP, RIGHTDOWN+RIGHTUP, MIDDLEDOWN+MIDDLEUP are
+     separated across drains by >= 40 ms.
+   - Normal held drags (> 40 ms) and MOVE events release with zero added delay.
+   - Unrelated button releases are never blocked by another button's down time.
+2. Compiles TouchGamepad.swift's pure touch state + TouchTapLatch with swiftc
+   and verifies:
+   - Short taps (13 ms) on digital buttons/triggers return a positive remaining
+     hold up to the 45 ms minimum window.
+   - Normal holds (>= 45 ms) and analog sticks (LS/RS) return 0 remaining hold.
+   - Negative/clamped clock deltas never return negative or > minimumHold.
+3. Verifies UIKit TouchPadView wires TouchTapLatch on touchesEnded and cancels
+   pending latched releases on touchesCancelled/releaseAll/deinit, and verifies
+   ContentView.swift schedules delayed release for synthetic trackpad clicks.
+"""
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parents[2]
+app = root / 'app/Madeira'
+failures = 0
+
+
+def check(condition, label):
+    global failures
+    print(('PASS: ' if condition else 'FAIL: ') + label)
+    if not condition:
+        failures += 1
+
+
+winios = (app / 'Winios/Winios.m').read_text(encoding='utf-8')
+content_view = (app / 'ContentView.swift').read_text(encoding='utf-8')
+touch_gamepad = (app / 'TouchGamepad.swift').read_text(encoding='utf-8')
+
+queue = winios[winios.index('#define WINIOS_RING_SIZE'):winios.index('static void winios_game_cursor_touch(int x, int y);')]
+drain_input = winios[winios.index('static BOOL winios_drain_input(void)'):winios.index('BOOL winios_pProcessEvents(DWORD mask)')]
+
+c_harness = r'''
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stddef.h>
+
+typedef int BOOL;
+#define TRUE 1
+#define FALSE 0
+
+static _Atomic unsigned long test_ns = 1000000000UL;
+static double CACurrentMediaTime(void) { return atomic_load(&test_ns) / 1000000000.0; }
+
+struct MouseEv { int x, y; unsigned int flags, data; double at; };
+static struct MouseEv mouse_log[128];
+static int mouse_n = 0;
+
+static void winios_drv_post_text(unsigned int scalar, unsigned short vk, int shift) {
+    (void)scalar; (void)vk; (void)shift;
+}
+static void winios_drv_post_key(unsigned short vk, unsigned int flags) {
+    (void)vk; (void)flags;
+}
+static void winios_drv_post_mouse(int x, int y, unsigned int flags, unsigned int data, void *hwnd) {
+    (void)hwnd;
+    assert(mouse_n < 128);
+    mouse_log[mouse_n++] = (struct MouseEv){x, y, flags, data, CACurrentMediaTime()};
+}
+''' + queue + '\n' + drain_input + r'''
+static const unsigned int F_MOVE = 0x0001u;
+static const unsigned int F_LDOWN = 0x0002u;
+static const unsigned int F_LUP = 0x0004u;
+static const unsigned int F_RDOWN = 0x0008u;
+static const unsigned int F_RUP = 0x0010u;
+static const unsigned int F_MDOWN = 0x0020u;
+static const unsigned int F_MUP = 0x0040u;
+static const unsigned int F_ABS = 0x8000u;
+
+int main(void) {
+    // 1. Back-to-back left click must split across drains by >= 40 ms.
+    mouse_n = 0;
+    atomic_store(&test_ns, 1000000000UL);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 500, 400, F_LDOWN, 0);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 500, 400, F_LUP, 0);
+    assert(winios_drain_input() == TRUE);
+    assert(mouse_n == 1 && mouse_log[0].flags == F_LDOWN);
+
+    // 20 ms later: still paced, must NOT deliver LUP yet.
+    atomic_fetch_add(&test_ns, 20000000UL);
+    assert(winios_drain_input() == FALSE);
+    assert(mouse_n == 1);
+
+    // 45 ms total after LDOWN: LUP drains cleanly.
+    atomic_fetch_add(&test_ns, 25000000UL);
+    assert(winios_drain_input() == TRUE);
+    assert(mouse_n == 2 && mouse_log[1].flags == F_LUP);
+    assert(mouse_log[1].at - mouse_log[0].at >= 0.040);
+
+    // 2. Right click and middle click follow the same rule.
+    mouse_n = 0;
+    atomic_store(&test_ns, 2000000000UL);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 300, 200, F_RDOWN, 0);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 300, 200, F_RUP, 0);
+    assert(winios_drain_input() == TRUE && mouse_n == 1 && mouse_log[0].flags == F_RDOWN);
+    atomic_fetch_add(&test_ns, 42000000UL);
+    assert(winios_drain_input() == TRUE && mouse_n == 2 && mouse_log[1].flags == F_RUP);
+
+    mouse_n = 0;
+    atomic_store(&test_ns, 3000000000UL);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 300, 200, F_MDOWN, 0);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 300, 200, F_MUP, 0);
+    assert(winios_drain_input() == TRUE && mouse_n == 1 && mouse_log[0].flags == F_MDOWN);
+    atomic_fetch_add(&test_ns, 42000000UL);
+    assert(winios_drain_input() == TRUE && mouse_n == 2 && mouse_log[1].flags == F_MUP);
+
+    // 3. Combined MOVE|LEFTDOWN + LEFTUP (touch down/up) also splits across frames.
+    mouse_n = 0;
+    atomic_store(&test_ns, 4000000000UL);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 100, 100, F_MOVE | F_LDOWN | F_ABS, 0);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 100, 100, F_LUP | F_ABS, 0);
+    assert(winios_drain_input() == TRUE && mouse_n == 1);
+    atomic_fetch_add(&test_ns, 41000000UL);
+    assert(winios_drain_input() == TRUE && mouse_n == 2 && (mouse_log[1].flags & F_LUP));
+
+    // 4. Held drag (>40ms) releases immediately, and MOVE is never delayed.
+    mouse_n = 0;
+    atomic_store(&test_ns, 5000000000UL);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 10, 10, F_LDOWN, 0);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 20, 20, F_MOVE | F_ABS, 0);
+    assert(winios_drain_input() == TRUE && mouse_n == 2); // LDOWN + MOVE both delivered
+    atomic_fetch_add(&test_ns, 60000000UL);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 20, 20, F_LUP, 0);
+    assert(winios_drain_input() == TRUE && mouse_n == 3 && mouse_log[2].flags == F_LUP);
+
+    // 5. Unrelated button UP (RIGHTUP right after LEFTDOWN) is NOT blocked.
+    mouse_n = 0;
+    atomic_store(&test_ns, 6000000000UL);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 50, 50, F_LDOWN, 0);
+    winios_q_push_ev(WINIOS_EV_MOUSE, 50, 50, F_RUP, 0);
+    assert(winios_drain_input() == TRUE && mouse_n == 2);
+
+    puts("PASS: Winios mouse click pacing splits quick taps >=40ms without delaying drags or moves");
+    return 0;
+}
+'''
+
+pure_swift = touch_gamepad.split('// MARK: - Pure touch state', 1)[1].split('// MARK: - UIKit touch lifetime', 1)[0]
+pure_swift = pure_swift[pure_swift.index('struct GamepadSample'):]
+
+swift_harness = r'''
+// Verify TouchTapLatch minimum hold semantics for digital buttons vs analog sticks.
+assert(TouchTapLatch.minimumHold >= 0.040 && TouchTapLatch.minimumHold <= 0.060)
+for btn in ["A", "B", "X", "Y", "LB", "RB", "Menu", "View", "D↑", "LT", "RT"] {
+    let rem13 = TouchTapLatch.remainingHold(action: btn, pressedAt: 10.0, releasedAt: 10.013)
+    assert(rem13 > 0.025 && rem13 <= TouchTapLatch.minimumHold, "13ms tap on \(btn) must latch")
+    let rem60 = TouchTapLatch.remainingHold(action: btn, pressedAt: 10.0, releasedAt: 10.060)
+    assert(rem60 == 0, "60ms hold on \(btn) must release immediately")
+    let remNeg = TouchTapLatch.remainingHold(action: btn, pressedAt: 10.0, releasedAt: 9.5)
+    assert(remNeg >= 0 && remNeg <= TouchTapLatch.minimumHold, "negative delta clamped")
+}
+for stick in ["LS", "RS"] {
+    assert(TouchTapLatch.remainingHold(action: stick, pressedAt: 10.0, releasedAt: 10.005) == 0,
+           "analog stick \(stick) must never latch")
+}
+print("PASS: TouchTapLatch holds short digital taps to 45ms without latching holds or analog sticks")
+'''
+
+with tempfile.TemporaryDirectory(prefix='madeira-input-latch-') as tmp:
+    tmp_path = Path(tmp)
+
+    c_src = tmp_path / 'test_winios.c'
+    c_exe = tmp_path / 'test_winios'
+    c_src.write_text(c_harness, encoding='utf-8')
+    comp_c = subprocess.run(
+        [os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread', str(c_src), '-o', str(c_exe)],
+        capture_output=True,
+        text=True,
+    )
+    if comp_c.returncode != 0:
+        print('FAIL: Winios C pacing test failed to compile:\n' + comp_c.stderr)
+        failures += 1
+    else:
+        run_c = subprocess.run([str(c_exe)], capture_output=True, text=True)
+        print(run_c.stdout.strip())
+        if run_c.returncode != 0:
+            print('FAIL: Winios C pacing test failed:\n' + run_c.stderr)
+            failures += 1
+        else:
+            check(True, 'Winios mouse click pacing C behavioral harness passed')
+
+    s_src = tmp_path / 'test_latch.swift'
+    s_exe = tmp_path / 'test_latch'
+    s_src.write_text('import Foundation\n' + pure_swift + '\n' + swift_harness, encoding='utf-8')
+    comp_s = subprocess.run(
+        [os.environ.get('SWIFTC', 'swiftc'), str(s_src), '-o', str(s_exe)],
+        capture_output=True,
+        text=True,
+    )
+    if comp_s.returncode != 0:
+        print('FAIL: TouchTapLatch Swift test failed to compile:\n' + comp_s.stderr)
+        failures += 1
+    else:
+        run_s = subprocess.run([str(s_exe)], capture_output=True, text=True)
+        print(run_s.stdout.strip())
+        if run_s.returncode != 0:
+            print('FAIL: TouchTapLatch Swift test failed:\n' + run_s.stderr)
+            failures += 1
+        else:
+            check(True, 'TouchTapLatch Swift behavioral harness passed')
+
+# Structural wiring checks in UIKit TouchPadView and trackpad ContentView
+check(
+    'TouchTapLatch.remainingHold(' in touch_gamepad and 'pendingReleases' in touch_gamepad and 'cancel()' in touch_gamepad,
+    'TouchPadView wires TouchTapLatch on touchesEnded and cancels pending latches on teardown/cancel',
+)
+check(
+    'postTrackpadClick(' in content_view and 'asyncAfter(deadline: .now() +' in content_view,
+    'ContentView schedules delayed release for synthetic trackpad clicks',
+)
+
+print('PASS' if failures == 0 else f'FAIL ({failures})')
+sys.exit(1 if failures else 0)

@@ -869,6 +869,13 @@ static void winios_request_game_size(void *hwnd, int cw, int ch) {
 #define WINIOS_EV_KEY   1
 #define WINIOS_EV_TEXT  2
 #define KEYEVENTF_KEYUP 0x0002
+#define WINIOS_MOUSE_LEFTDOWN   0x0002u
+#define WINIOS_MOUSE_LEFTUP     0x0004u
+#define WINIOS_MOUSE_RIGHTDOWN  0x0008u
+#define WINIOS_MOUSE_RIGHTUP    0x0010u
+#define WINIOS_MOUSE_MIDDLEDOWN 0x0020u
+#define WINIOS_MOUSE_MIDDLEUP   0x0040u
+#define WINIOS_MOUSE_CLICK_MIN_SEC 0.040
 typedef struct {
     unsigned int type;       /* WINIOS_EV_MOUSE / WINIOS_EV_KEY */
     int x, y;                /* mouse: coords; key: x = virtual-key code */
@@ -888,6 +895,7 @@ static _Atomic unsigned int g_text_generation;
 static pthread_mutex_t g_input_drain_lock = PTHREAD_MUTEX_INITIALIZER;
 static double g_text_ready_at;
 static unsigned int g_text_paced_generation;
+static double g_mouse_up_ready_at[3]; /* L, R, M button release pacing */
 
 int winios_try_post_text(unsigned int scalar, int vk, int shift, int interval_ms) {
     if (interval_ms < 1) interval_ms = 1;
@@ -982,6 +990,16 @@ static BOOL winios_drain_input(void) {
             pthread_mutex_unlock(&g_input_q.lock);
             break; /* Never catch up a delayed queue as a burst of keystrokes. */
         }
+        if (e.type == WINIOS_EV_MOUSE &&
+            (e.flags & (WINIOS_MOUSE_LEFTUP | WINIOS_MOUSE_RIGHTUP | WINIOS_MOUSE_MIDDLEUP))) {
+            double now = CACurrentMediaTime();
+            if (((e.flags & WINIOS_MOUSE_LEFTUP) && now < g_mouse_up_ready_at[0]) ||
+                ((e.flags & WINIOS_MOUSE_RIGHTUP) && now < g_mouse_up_ready_at[1]) ||
+                ((e.flags & WINIOS_MOUSE_MIDDLEUP) && now < g_mouse_up_ready_at[2])) {
+                pthread_mutex_unlock(&g_input_q.lock);
+                break; /* Hold button release until the press spans a game frame. */
+            }
+        }
         g_input_q.tail = (g_input_q.tail + 1) % WINIOS_RING_SIZE;
         pthread_mutex_unlock(&g_input_q.lock);
 
@@ -996,10 +1014,22 @@ static BOOL winios_drain_input(void) {
         if (e.type != WINIOS_EV_KEY) {
             fprintf(stderr, "[winios] drain type=%u x=%d y=%d flags=0x%x\n", e.type, e.x, e.y, e.flags); fflush(stderr);
         }
-        if (e.type == WINIOS_EV_KEY)
+        if (e.type == WINIOS_EV_KEY) {
             winios_drv_post_key((unsigned short)e.x, e.flags);
-        else
+        } else {
             winios_drv_post_mouse(e.x, e.y, e.flags, e.data, NULL);
+            if (e.type == WINIOS_EV_MOUSE) {
+                if (e.flags & (WINIOS_MOUSE_LEFTDOWN | WINIOS_MOUSE_RIGHTDOWN | WINIOS_MOUSE_MIDDLEDOWN)) {
+                    double ready = CACurrentMediaTime() + WINIOS_MOUSE_CLICK_MIN_SEC;
+                    if (e.flags & WINIOS_MOUSE_LEFTDOWN)   g_mouse_up_ready_at[0] = ready;
+                    if (e.flags & WINIOS_MOUSE_RIGHTDOWN)  g_mouse_up_ready_at[1] = ready;
+                    if (e.flags & WINIOS_MOUSE_MIDDLEDOWN) g_mouse_up_ready_at[2] = ready;
+                }
+                if (e.flags & WINIOS_MOUSE_LEFTUP)   g_mouse_up_ready_at[0] = 0;
+                if (e.flags & WINIOS_MOUSE_RIGHTUP)  g_mouse_up_ready_at[1] = 0;
+                if (e.flags & WINIOS_MOUSE_MIDDLEUP) g_mouse_up_ready_at[2] = 0;
+            }
+        }
         drained = TRUE;
     }
     pthread_mutex_unlock(&g_input_drain_lock);

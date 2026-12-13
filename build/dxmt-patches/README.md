@@ -12,6 +12,7 @@ patch that is already applied, and `apply.sh --revert` takes them out. The
 | Patch | What it fixes |
 |---|---|
 | `0001-d3d9-index-range-per-draw.patch` | A 32-bit Direct3D 9 indexed draw copies only the index bytes it reads, instead of the whole index buffer before every draw after a lock (Call of Duty: Black Ops drew at 2 to 20 FPS). `env.MADEIRA_D3D9_INDEX_RANGE = 0` goes back to the whole copy. Checked by `tests/host/check-d3d9-index-range.py` |
+| `0002-resource-initializer-uaf-and-ref-guard.patch` | Fixes `ResourceInitializer` use-after-free and dropped-upload bugs (zero-initializes carved blit commands in `allocateBlit`, reorders `ALLOC_GPU` before `ALLOC_BLIT` in `initWithData`, replaces broken `do { ... } while (0)` retry loops with bounded 4-attempt loops, fixes `allocateZeroBuffer` sawtooth/double-flush and OOM ordering, raises `kResourceInitializerChunks` to 4) and adds self-assignment guards to `WMT::Reference::operator=`. Checked by `tests/host/check-dxmt-resource-initializer.py` |
 
 A patch must apply on the current `dxmt` pin. When the pin moves, rebase the
 patches onto it (or drop a patch the new pin already covers).
