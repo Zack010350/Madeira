@@ -137,6 +137,13 @@ with tempfile.TemporaryDirectory(prefix='madeira-dxmt-init-') as tmp:
 
     # Extract real WMT::Reference template from patched Metal.hpp
     ref_class = extract_brace_block(metal_hpp, 'template <typename Class> class Reference : public Class') + ';'
+    # GCC -Wextra -Werror flags base class initialization in upstream Metal.hpp's
+    # copy constructor; explicitly default-initializing Class() is semantically identical.
+    ref_class = ref_class.replace(
+        'Reference(const Reference &copy) {',
+        'Reference(const Reference &copy) : Class() {',
+        1,
+    )
 
     # Extract real allocateBlit + allocateClear from patched dxmt_resource_initializer.hpp
     alloc_blit = extract_brace_block(init_hpp, 'template <typename T>\n  bool\n  allocateBlit(T **p)')
@@ -272,7 +279,7 @@ struct RenderPassInfo {
   RenderPassDepth depth;
   RenderPassStencil stencil;
 };
-static void InitializeRenderPassInfo(RenderPassInfo &info) { std::memset(&info, 0, sizeof(info)); }
+static void InitializeRenderPassInfo(RenderPassInfo &info) { info = {}; }
 
 struct BufferInfo {
   uint64_t gpu_address = 0;
