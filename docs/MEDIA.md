@@ -42,7 +42,11 @@ FFmpeg is built with no H.264, HEVC or AAC decoder or parser: those streams go
 to the platform decoders. See `THIRD-PARTY-NOTICES.md` for the exact component
 list and its licence.
 
-The PE half of winegstreamer is upstream's and unchanged. Wine's configure
+The PE half of winegstreamer is upstream's, with one tracked patch
+(`build/wine-patches/0001-winegstreamer-software-video-output.patch`, applied
+by `build/wine-patches/apply.sh`) that defaults `video_decoder.c` to CPU
+2D-buffer output for DXMT/ElectraPlayer while keeping VideoToolbox decoding on
+the unix side. Wine's configure
 disables the module when GStreamer is missing, so a PE build tree has to be
 configured with `--enable-winegstreamer` (`build/wine-pe/build-ntdll.sh` does
 this for the arm64ec tree) and only the PE target is built. A 32-bit
@@ -56,6 +60,7 @@ Environment variables (`env.NAME = value` in `madeira.cfg`):
 
 | Variable | Default | Effect |
 |---|---|---|
+| `MADEIRA_MF_D3D_VIDEO` | `0` (software output) | `0` (default): `winegstreamer`'s `video_decoder` MFT uses CPU 2D-buffer software output for DXMT/ElectraPlayer (`MF_SA_D3D_AWARE=0`, `MF_SA_D3D11_AWARE=0`, enlarged `(16, 32)` sample pool) while keeping VideoToolbox hardware decoding on the unix side. `1`: restores D3D11-aware video output. |
 | `MADEIRA_WG_64BIT` | WMA only | `0`: 64-bit processes get the stub table again; `1`: their `wg_parser` too (see above). |
 | `MADEIRA_WG_PARSER` | on | `0`: `wg_parser_create` returns `STATUS_NOT_IMPLEMENTED` again, as before this series; quartz and the MF source then fail the way they did. The WMA decoder is unaffected. |
 | `MADEIRA_WG_VIDEO` | on | `0`: MP3/WAV only for `wg_parser` (MP4/MOV refused at connect), and H.264 `wg_transform` refused at create. |
@@ -86,10 +91,16 @@ rate-limited per process (`MADEIRA_DIAG=1` lifts the `[wma]` cap).
 - `tests/host/check-h264-aac-transform.py` (macOS, needs a configured Wine
   tree for generated headers): compiles `winegstreamer_unixlib_ios.c` with the
   real `wg_parser_apple_ios.c` (VideoToolbox + AudioToolbox) under ASan/UBSan,
-  encodes synthetic H.264 Annex-B frames and AAC frames, and drives them
-  through `wg_transform` (including probe creates, `MF_E_TRANSFORM_STREAM_CHANGE`,
-  NV12/I420/BGRA output, raw & ADTS AAC to float32/s16, drain/flush, and
-  `MADEIRA_WG_VIDEO=0`).
+  encodes synthetic H.264 Annex-B, Baseline short-clip, and AVCC (in-band
+  SPS/PPS) frames plus AAC frames, and drives them through `wg_transform`
+  (including probe creates, `MF_E_TRANSFORM_STREAM_CHANGE`, NV12/I420/BGRA
+  output, immediate Baseline emission without `MF_LOW_LATENCY`, raw & ADTS AAC
+  to float32/s16, drain/flush, and `MADEIRA_WG_VIDEO=0`).
+- `tests/host/check-wine-patches.py` (Linux or macOS): applies and reverts
+  `build/wine-patches/0001-winegstreamer-software-video-output.patch` against
+  pinned `wine` `HEAD` in a temporary directory and checks its key invariants
+  (`MADEIRA_MF_D3D_VIDEO`, `(16, 32)` software allocator pool, caller-supplied
+  `pSample` handling, `apply.sh`, and `README.md`).
 - `tests/x86/wma-x86.c` (`build-wma-test.sh`): a 32-bit program that
   reaches the WMA decoder exactly as FAudio does and checks that the decoded
   PCM has the 440 Hz fundamental it was encoded from. Exit 62 pass, 63 decode

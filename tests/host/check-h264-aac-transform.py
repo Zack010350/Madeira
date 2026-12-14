@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 mugnimaestra
+# Madeira Converter Exception: see LICENSE-EXCEPTION.md
 """Host test for H.264 (VideoToolbox) and AAC (AudioToolbox) wg_transform paths.
 
 Compiles build/ntdll-unix/winegstreamer_unixlib_ios.c (which #includes
@@ -20,6 +23,12 @@ video_decoder.c (msmpeg2vdec / CLSID_CMSH264DecoderMFT) and aac_decoder.c
   5. AAC probe create (HEAACWAVEINFO with 0 bytes ASC).
   6. Raw AAC-LC decode to float32 and s16 (440 Hz tone verification) + flush.
   7. ADTS AAC decode with no ASC (wPayloadType=1, 440 Hz tone verification).
+  8. Short Baseline-profile (profile_idc=66) H.264 clip emits NV12 frames
+     immediately without MF_LOW_LATENCY or drain (while Main profile keeps
+     4-frame reorder depth until depth 4 or drain).
+  9. AVCC (4-byte length-prefixed) stream with in-band SPS/PPS and no
+     MF_MT_MPEG_SEQUENCE_HEADER initializes VideoToolbox and outputs NV12
+     frames (both combined SPS+PPS+IDR and split SPS+PPS / IDR packets).
 
 Environment: MADEIRA_WINE_SRC, MADEIRA_WINE_BUILD, MADEIRA_FFMPEG_TARBALL,
 MADEIRA_HOST_FFMPEG.
@@ -97,6 +106,8 @@ struct enc_stream
     uint32_t cap;
     uint8_t asc[16];
     uint32_t asc_size;
+    uint8_t sps_profile_idc;
+    int avcc_format;
 };
 
 static void enc_stream_push( struct enc_stream *s, const uint8_t *data, uint32_t size, int64_t pts, int key )
@@ -123,14 +134,38 @@ void test_enc_stream_free( struct enc_stream *s )
     memset( s, 0, sizeof(*s) );
 }
 
+static void h264_append_nal( uint8_t **buf, size_t *len, size_t *cap,
+                             const uint8_t *nal, size_t nal_len, int avcc_format )
+{
+    if (*len + 4 + nal_len > *cap)
+    {
+        *cap = (*len + 4 + nal_len) * 2;
+        *buf = realloc( *buf, *cap );
+    }
+    if (avcc_format)
+    {
+        (*buf)[(*len)++] = (uint8_t)(nal_len >> 24);
+        (*buf)[(*len)++] = (uint8_t)(nal_len >> 16);
+        (*buf)[(*len)++] = (uint8_t)(nal_len >> 8);
+        (*buf)[(*len)++] = (uint8_t)(nal_len & 0xff);
+    }
+    else
+    {
+        (*buf)[(*len)++] = 0; (*buf)[(*len)++] = 0;
+        (*buf)[(*len)++] = 0; (*buf)[(*len)++] = 1;
+    }
+    memcpy( *buf + *len, nal, nal_len );
+    *len += nal_len;
+}
+
 static void h264_enc_cb( void *opaque, void *src_ref, OSStatus status,
                          VTEncodeInfoFlags flags, CMSampleBufferRef sbuf )
 {
     struct enc_stream *out = opaque;
     CMBlockBufferRef block;
     size_t total_len = 0, pos = 0;
-    uint8_t *avcc = NULL, *annexb = NULL;
-    size_t annexb_len = 0, annexb_cap = 0;
+    uint8_t *avcc = NULL, *pkt = NULL;
+    size_t pkt_len = 0, pkt_cap = 0;
     int is_key = 1;
     CFArrayRef attachments;
     CMTime pts;
@@ -159,22 +194,16 @@ static void h264_enc_cb( void *opaque, void *src_ref, OSStatus status,
                 size_t ps_len = 0;
                 if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex( fmt, i, &ps, &ps_len, NULL, NULL ) == noErr && ps && ps_len)
                 {
-                    if (annexb_len + 4 + ps_len > annexb_cap)
-                    {
-                        annexb_cap = (annexb_len + 4 + ps_len) * 2;
-                        annexb = realloc( annexb, annexb_cap );
-                    }
-                    annexb[annexb_len++] = 0; annexb[annexb_len++] = 0;
-                    annexb[annexb_len++] = 0; annexb[annexb_len++] = 1;
-                    memcpy( annexb + annexb_len, ps, ps_len );
-                    annexb_len += ps_len;
+                    if ((ps[0] & 0x1f) == 7 && ps_len >= 2 && !out->sps_profile_idc)
+                        out->sps_profile_idc = ps[1];
+                    h264_append_nal( &pkt, &pkt_len, &pkt_cap, ps, ps_len, out->avcc_format );
                 }
             }
         }
     }
 
     block = CMSampleBufferGetDataBuffer( sbuf );
-    if (!block) { free( annexb ); return; }
+    if (!block) { free( pkt ); return; }
     total_len = CMBlockBufferGetDataLength( block );
     avcc = malloc( total_len );
     if (CMBlockBufferCopyDataBytes( block, 0, total_len, avcc ) == noErr)
@@ -185,15 +214,7 @@ static void h264_enc_cb( void *opaque, void *src_ref, OSStatus status,
                             ((uint32_t)avcc[pos + 2] << 8) | (uint32_t)avcc[pos + 3];
             pos += 4;
             if (!nlen || pos + nlen > total_len) break;
-            if (annexb_len + 4 + nlen > annexb_cap)
-            {
-                annexb_cap = (annexb_len + 4 + nlen) * 2;
-                annexb = realloc( annexb, annexb_cap );
-            }
-            annexb[annexb_len++] = 0; annexb[annexb_len++] = 0;
-            annexb[annexb_len++] = 0; annexb[annexb_len++] = 1;
-            memcpy( annexb + annexb_len, avcc + pos, nlen );
-            annexb_len += nlen;
+            h264_append_nal( &pkt, &pkt_len, &pkt_cap, avcc + pos, nlen, out->avcc_format );
             pos += nlen;
         }
     }
@@ -201,24 +222,29 @@ static void h264_enc_cb( void *opaque, void *src_ref, OSStatus status,
 
     pts = CMSampleBufferGetPresentationTimeStamp( sbuf );
     pts_100ns = CMTIME_IS_VALID( pts ) && pts.timescale ? (int64_t)((double)pts.value * 10000000.0 / pts.timescale) : 0;
-    if (annexb_len) enc_stream_push( out, annexb, (uint32_t)annexb_len, pts_100ns, is_key );
-    free( annexb );
+    if (pkt_len) enc_stream_push( out, pkt, (uint32_t)pkt_len, pts_100ns, is_key );
+    free( pkt );
 }
 
-int test_encode_h264_annexb( uint32_t width, uint32_t height, uint32_t nframes,
-                             const uint8_t *luma_vals, uint8_t u_val, uint8_t v_val,
-                             struct enc_stream *out )
+int test_encode_h264_ex( uint32_t width, uint32_t height, uint32_t nframes,
+                         const uint8_t *luma_vals, uint8_t u_val, uint8_t v_val,
+                         int profile_mode, int avcc_format, struct enc_stream *out )
 {
     VTCompressionSessionRef sess = NULL;
     OSStatus st;
     uint32_t i;
 
     memset( out, 0, sizeof(*out) );
+    out->avcc_format = avcc_format;
     st = VTCompressionSessionCreate( NULL, (int32_t)width, (int32_t)height, kCMVideoCodecType_H264,
                                      NULL, NULL, NULL, h264_enc_cb, out, &sess );
     if (st != noErr || !sess) return -1;
     VTSessionSetProperty( sess, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse );
     VTSessionSetProperty( sess, kVTCompressionPropertyKey_RealTime, kCFBooleanFalse );
+    if (profile_mode == 1)
+        VTSessionSetProperty( sess, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel );
+    else if (profile_mode == 2)
+        VTSessionSetProperty( sess, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel );
     VTCompressionSessionPrepareToEncodeFrames( sess );
 
     for (i = 0; i < nframes; i++)
@@ -263,6 +289,13 @@ int test_encode_h264_annexb( uint32_t width, uint32_t height, uint32_t nframes,
     VTCompressionSessionInvalidate( sess );
     CFRelease( sess );
     return out->count == nframes ? 0 : -4;
+}
+
+int test_encode_h264_annexb( uint32_t width, uint32_t height, uint32_t nframes,
+                             const uint8_t *luma_vals, uint8_t u_val, uint8_t v_val,
+                             struct enc_stream *out )
+{
+    return test_encode_h264_ex( width, height, nframes, luma_vals, u_val, v_val, 0, 0, out );
 }
 
 struct pcm_src
@@ -394,6 +427,8 @@ int test_encode_aac_tone( uint32_t rate, uint32_t channels, double seconds, doub
 
 harness_c = r"""
 #include "winegstreamer_unixlib_ios.c"
+#include "initguid.h"
+#include "mfapi.h"
 #include <math.h>
 
 struct enc_pkt
@@ -411,8 +446,13 @@ struct enc_stream
     uint32_t cap;
     uint8_t asc[16];
     uint32_t asc_size;
+    uint8_t sps_profile_idc;
+    int avcc_format;
 };
 
+extern int test_encode_h264_ex( uint32_t width, uint32_t height, uint32_t nframes,
+                                const uint8_t *luma_vals, uint8_t u_val, uint8_t v_val,
+                                int profile_mode, int avcc_format, struct enc_stream *out );
 extern int test_encode_h264_annexb( uint32_t width, uint32_t height, uint32_t nframes,
                                     const uint8_t *luma_vals, uint8_t u_val, uint8_t v_val,
                                     struct enc_stream *out );
@@ -490,7 +530,7 @@ static int test_h264_decode_fmt( const char *name, const GUID *out_guid, int is_
     struct wg_transform_get_status_params status;
     struct wg_sample sample;
     uint8_t *outbuf = NULL;
-    size_t outbuf_size = W * H * 4 + 4096;
+    size_t outbuf_size = W * ((H + 15) & ~15u) * 4 + 4096;
     uint32_t i, decoded = 0;
     int saw_stream_change = 0;
 
@@ -765,12 +805,261 @@ done:
     return 0;
 }
 
+static int test_h264_baseline_immediate_output( void )
+{
+    const char *name = "h264 baseline (profile_idc=66) immediate NV12 output without low_latency";
+    static const uint8_t luma[2] = { 70, 175 };
+    const uint32_t W = 160, H = 120, AH = 128;
+    struct enc_stream s = {0}, s_main = {0};
+    MFVIDEOFORMAT in_mf, out_mf;
+    struct wg_transform_create_params create = {0}, create_main = {0};
+    struct wg_transform_push_data_params push;
+    struct wg_transform_read_data_params read;
+    struct wg_sample sample;
+    uint8_t *outbuf = NULL;
+    size_t outbuf_size = W * AH * 2 + 4096;
+    uint32_t i;
+
+    CHECK( test_encode_h264_ex( W, H, 2, luma, 128, 128, 1, 0, &s ) == 0,
+           "VideoToolbox Baseline H.264 encode failed" );
+    CHECK( s.sps_profile_idc == 66, "expected Baseline profile_idc=66, got %u", s.sps_profile_idc );
+
+    in_mf = make_video_fmt( W, H, &MFVideoFormat_H264 );
+    out_mf = make_video_fmt( W, AH, &MFVideoFormat_NV12 );
+    create.input_type.major = madeira_MFMediaType_Video;
+    create.input_type.format_size = sizeof(in_mf);
+    create.input_type.u.video = &in_mf;
+    create.output_type.major = madeira_MFMediaType_Video;
+    create.output_type.format_size = sizeof(out_mf);
+    create.output_type.u.video = &out_mf;
+    create.attrs.output_plane_align = 15;
+    create.attrs.low_latency = FALSE;
+    create.attrs.allow_format_change = FALSE;
+    create.attrs.preserve_timestamps = TRUE;
+
+    CHECK( !wma_transform_create( &create ) && create.transform, "Baseline H264 create failed" );
+    outbuf = malloc( outbuf_size );
+
+    /* Push only 2 frames (below MADEIRA_H264_REORDER_DEPTH=4) without low_latency
+     * and without draining; each frame must emit immediately. */
+    for (i = 0; i < 2; i++)
+    {
+        memset( &sample, 0, sizeof(sample) );
+        sample.flags = WG_SAMPLE_FLAG_HAS_PTS | WG_SAMPLE_FLAG_HAS_DURATION |
+                       (s.pkts[i].keyframe ? WG_SAMPLE_FLAG_SYNC_POINT : 0);
+        sample.pts = s.pkts[i].pts_100ns;
+        sample.duration = 333333;
+        sample.size = sample.max_size = s.pkts[i].size;
+        sample.data = (UINT64)(UINT_PTR)s.pkts[i].data;
+        push.transform = create.transform;
+        push.sample = &sample;
+        push.result = E_FAIL;
+        CHECK( !wma_transform_push_data( &push ) && push.result == S_OK,
+               "Baseline push #%u failed (hr=%#x)", i, (unsigned)push.result );
+
+        memset( &sample, 0, sizeof(sample) );
+        sample.max_size = (UINT32)outbuf_size;
+        sample.data = (UINT64)(UINT_PTR)outbuf;
+        read.transform = create.transform;
+        read.sample = &sample;
+        read.result = E_FAIL;
+        CHECK( !wma_transform_read_data( &read ), "Baseline read #%u failed", i );
+        CHECK( read.result == S_OK && sample.size > 0,
+               "Baseline frame #%u stalled without drain (hr=%#x, size=%u)",
+               i, (unsigned)read.result, sample.size );
+        {
+            int got_y = outbuf[(H / 2) * W + (W / 2)];
+            CHECK( abs( got_y - (int)luma[i] ) <= 12,
+                   "Baseline frame %u center Y=%d expected ~%u", i, got_y, luma[i] );
+        }
+    }
+
+    /* Verify Main profile (profile_idc=77) without low_latency still holds
+     * frame 0 behind the 4-frame reorder depth until drain. */
+    CHECK( test_encode_h264_ex( W, H, 2, luma, 128, 128, 2, 0, &s_main ) == 0,
+           "VideoToolbox Main H.264 encode failed" );
+    CHECK( s_main.sps_profile_idc == 77, "expected Main profile_idc=77, got %u", s_main.sps_profile_idc );
+    create_main = create;
+    create_main.transform = 0;
+    CHECK( !wma_transform_create( &create_main ) && create_main.transform, "Main H264 create failed" );
+    memset( &sample, 0, sizeof(sample) );
+    sample.flags = WG_SAMPLE_FLAG_HAS_PTS | WG_SAMPLE_FLAG_SYNC_POINT;
+    sample.pts = s_main.pkts[0].pts_100ns;
+    sample.size = sample.max_size = s_main.pkts[0].size;
+    sample.data = (UINT64)(UINT_PTR)s_main.pkts[0].data;
+    push.transform = create_main.transform;
+    push.sample = &sample;
+    push.result = E_FAIL;
+    CHECK( !wma_transform_push_data( &push ) && push.result == S_OK, "Main push #0 failed" );
+    memset( &sample, 0, sizeof(sample) );
+    sample.max_size = (UINT32)outbuf_size;
+    sample.data = (UINT64)(UINT_PTR)outbuf;
+    read.transform = create_main.transform;
+    read.sample = &sample;
+    read.result = E_FAIL;
+    CHECK( !wma_transform_read_data( &read ) && read.result == MF_E_TRANSFORM_NEED_MORE_INPUT,
+           "Main profile frame 0 should buffer behind reorder depth 4 (got hr=%#x)",
+           (unsigned)read.result );
+
+    printf( "PASS %s (2/2 Baseline frames emitted immediately; Main profile buffered)\n", name );
+done:
+    if (create.transform) wma_transform_destroy( &create.transform );
+    if (create_main.transform) wma_transform_destroy( &create_main.transform );
+    free( outbuf );
+    test_enc_stream_free( &s );
+    test_enc_stream_free( &s_main );
+    return 0;
+}
+
+static int test_h264_avcc_inband_sps_pps( void )
+{
+    const char *name = "h264 AVCC in-band SPS+PPS without sequence header -> NV12";
+    static const uint8_t luma[2] = { 80, 180 };
+    const uint32_t W = 160, H = 120, AH = 128;
+    struct enc_stream s = {0};
+    MFVIDEOFORMAT in_mf, out_mf;
+    struct wg_transform_create_params create = {0}, create_split = {0};
+    struct wg_transform_push_data_params push;
+    struct wg_transform_read_data_params read;
+    struct wg_sample sample;
+    uint8_t *outbuf = NULL;
+    size_t outbuf_size = W * AH * 2 + 4096;
+    size_t pos = 0, ps_prefix_len = 0;
+    uint32_t i;
+    int saw_sps = 0, saw_pps = 0, saw_idr = 0;
+
+    /* Encode 4-byte length-prefixed AVCC packets carrying in-band SPS(7)+PPS(8)+IDR(5). */
+    CHECK( test_encode_h264_ex( W, H, 2, luma, 128, 128, 1, 1, &s ) == 0,
+           "VideoToolbox AVCC H.264 encode failed" );
+    CHECK( s.pkts[0].size >= 12, "AVCC packet 0 too small (%u)", s.pkts[0].size );
+    CHECK( !(s.pkts[0].data[0] == 0 && s.pkts[0].data[1] == 0 &&
+             (s.pkts[0].data[2] == 1 || (s.pkts[0].data[2] == 0 && s.pkts[0].data[3] == 1))),
+           "AVCC packet 0 unexpectedly starts with Annex-B start code" );
+
+    /* Walk packet 0 to confirm 4-byte AVCC SPS + PPS + IDR framing and locate split point. */
+    while (pos + 4 <= s.pkts[0].size)
+    {
+        uint32_t nlen = ((uint32_t)s.pkts[0].data[pos] << 24) |
+                        ((uint32_t)s.pkts[0].data[pos + 1] << 16) |
+                        ((uint32_t)s.pkts[0].data[pos + 2] << 8) |
+                        (uint32_t)s.pkts[0].data[pos + 3];
+        uint8_t ntype;
+        CHECK( nlen > 0 && pos + 4 + nlen <= s.pkts[0].size, "malformed AVCC fixture" );
+        ntype = s.pkts[0].data[pos + 4] & 0x1f;
+        if (ntype == 7) saw_sps = 1;
+        else if (ntype == 8) saw_pps = 1;
+        else if (ntype == 5)
+        {
+            if (!ps_prefix_len) ps_prefix_len = pos;
+            saw_idr = 1;
+        }
+        pos += 4 + nlen;
+    }
+    CHECK( pos == s.pkts[0].size && saw_sps && saw_pps && saw_idr && ps_prefix_len > 0,
+           "AVCC fixture missing SPS/PPS/IDR (sps=%d pps=%d idr=%d)", saw_sps, saw_pps, saw_idr );
+
+    /* Create transform with NO MF_MT_MPEG_SEQUENCE_HEADER (format_size == sizeof(MFVIDEOFORMAT)). */
+    in_mf = make_video_fmt( W, H, &MFVideoFormat_H264 );
+    out_mf = make_video_fmt( W, AH, &MFVideoFormat_NV12 );
+    create.input_type.major = madeira_MFMediaType_Video;
+    create.input_type.format_size = sizeof(in_mf);
+    create.input_type.u.video = &in_mf;
+    create.output_type.major = madeira_MFMediaType_Video;
+    create.output_type.format_size = sizeof(out_mf);
+    create.output_type.u.video = &out_mf;
+    create.attrs.output_plane_align = 15;
+    create.attrs.low_latency = FALSE;
+    create.attrs.allow_format_change = FALSE;
+    create.attrs.preserve_timestamps = TRUE;
+
+    CHECK( !wma_transform_create( &create ) && create.transform, "AVCC H264 create failed" );
+    outbuf = malloc( outbuf_size );
+
+    for (i = 0; i < 2; i++)
+    {
+        memset( &sample, 0, sizeof(sample) );
+        sample.flags = WG_SAMPLE_FLAG_HAS_PTS | WG_SAMPLE_FLAG_HAS_DURATION |
+                       (s.pkts[i].keyframe ? WG_SAMPLE_FLAG_SYNC_POINT : 0);
+        sample.pts = s.pkts[i].pts_100ns;
+        sample.duration = 333333;
+        sample.size = sample.max_size = s.pkts[i].size;
+        sample.data = (UINT64)(UINT_PTR)s.pkts[i].data;
+        push.transform = create.transform;
+        push.sample = &sample;
+        push.result = E_FAIL;
+        CHECK( !wma_transform_push_data( &push ) && push.result == S_OK,
+               "AVCC push #%u failed (hr=%#x)", i, (unsigned)push.result );
+
+        memset( &sample, 0, sizeof(sample) );
+        sample.max_size = (UINT32)outbuf_size;
+        sample.data = (UINT64)(UINT_PTR)outbuf;
+        read.transform = create.transform;
+        read.sample = &sample;
+        read.result = E_FAIL;
+        CHECK( !wma_transform_read_data( &read ), "AVCC read #%u failed", i );
+        CHECK( read.result == S_OK && sample.size > 0,
+               "AVCC frame #%u not decoded (hr=%#x, size=%u)", i, (unsigned)read.result, sample.size );
+        {
+            int got_y = outbuf[(H / 2) * W + (W / 2)];
+            CHECK( abs( got_y - (int)luma[i] ) <= 12,
+                   "AVCC frame %u center Y=%d expected ~%u", i, got_y, luma[i] );
+        }
+    }
+
+    /* Also verify split AVCC delivery: packet A = SPS+PPS only, packet B = IDR only. */
+    create_split = create;
+    create_split.transform = 0;
+    CHECK( !wma_transform_create( &create_split ) && create_split.transform, "split AVCC create failed" );
+
+    memset( &sample, 0, sizeof(sample) );
+    sample.size = sample.max_size = (UINT32)ps_prefix_len;
+    sample.data = (UINT64)(UINT_PTR)s.pkts[0].data;
+    push.transform = create_split.transform;
+    push.sample = &sample;
+    push.result = E_FAIL;
+    CHECK( !wma_transform_push_data( &push ) && push.result == S_OK, "split AVCC SPS+PPS push failed" );
+
+    memset( &sample, 0, sizeof(sample) );
+    sample.flags = WG_SAMPLE_FLAG_HAS_PTS | WG_SAMPLE_FLAG_SYNC_POINT;
+    sample.pts = s.pkts[0].pts_100ns;
+    sample.size = sample.max_size = (UINT32)(s.pkts[0].size - ps_prefix_len);
+    sample.data = (UINT64)(UINT_PTR)(s.pkts[0].data + ps_prefix_len);
+    push.transform = create_split.transform;
+    push.sample = &sample;
+    push.result = E_FAIL;
+    CHECK( !wma_transform_push_data( &push ) && push.result == S_OK, "split AVCC IDR push failed" );
+
+    memset( &sample, 0, sizeof(sample) );
+    sample.max_size = (UINT32)outbuf_size;
+    sample.data = (UINT64)(UINT_PTR)outbuf;
+    read.transform = create_split.transform;
+    read.sample = &sample;
+    read.result = E_FAIL;
+    CHECK( !wma_transform_read_data( &read ) && read.result == S_OK && sample.size > 0,
+           "split AVCC IDR read failed (hr=%#x, size=%u)", (unsigned)read.result, sample.size );
+    {
+        int got_y = outbuf[(H / 2) * W + (W / 2)];
+        CHECK( abs( got_y - (int)luma[0] ) <= 12,
+               "split AVCC IDR center Y=%d expected ~%u", got_y, luma[0] );
+    }
+
+    printf( "PASS %s (combined + split AVCC decoded to NV12)\n", name );
+done:
+    if (create.transform) wma_transform_destroy( &create.transform );
+    if (create_split.transform) wma_transform_destroy( &create_split.transform );
+    free( outbuf );
+    test_enc_stream_free( &s );
+    return 0;
+}
+
 int main( void )
 {
     test_h264_probe_and_refusals();
     test_h264_decode_fmt( "h264 annex-b -> NV12", &MFVideoFormat_NV12, 0 );
     test_h264_decode_fmt( "h264 annex-b -> I420", &MFVideoFormat_I420, 0 );
     test_h264_decode_fmt( "h264 annex-b -> BGRA", &MFVideoFormat_ARGB32, 1 );
+    test_h264_baseline_immediate_output();
+    test_h264_avcc_inband_sps_pps();
     test_aac_probe_and_decode( "aac raw + ASC -> float32", 0, 0 );
     test_aac_probe_and_decode( "aac raw + ASC -> s16", 0, 1 );
     test_aac_probe_and_decode( "aac ADTS (no ASC) -> float32", 1, 0 );

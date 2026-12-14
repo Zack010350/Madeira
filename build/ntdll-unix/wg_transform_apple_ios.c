@@ -1,4 +1,8 @@
-/* H.264 (VideoToolbox) and AAC (AudioToolbox) wg_transform decoders.
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 mugnimaestra
+ * Madeira Converter Exception: see LICENSE-EXCEPTION.md
+ *
+ * H.264 (VideoToolbox) and AAC (AudioToolbox) wg_transform decoders.
  *                                                        (MADEIRA, 2026-12-10)
  *
  * #included by winegstreamer_unixlib_ios.c (after wg_parser_av_ios.c and the
@@ -119,6 +123,7 @@ struct h264_transform
     uint8_t *raw_avcc;
     uint32_t raw_avcc_size;
     BOOL raw_avcc_used;
+    uint32_t nal_len_size;
 
     /* Reusable scratch buffer for Annex-B -> 4-byte AVCC conversion */
     uint8_t *avcc_buf;
@@ -299,13 +304,80 @@ static BOOL h264_ingest_extradata( struct h264_transform *t, const uint8_t *data
     /* Otherwise check for raw ISO/IEC 14496-15 avcC configuration record. */
     if (size >= 7 && data[0] == 1)
     {
+        uint32_t nls = (data[4] & 3) + 1;
+        uint32_t pos = 6, num_sps = data[5] & 0x1f, i;
+
+        t->nal_len_size = (nls == 1 || nls == 2 || nls == 4) ? nls : 4;
         free( t->raw_avcc );
         if (!(t->raw_avcc = malloc( size ))) return FALSE;
         memcpy( t->raw_avcc, data, size );
         t->raw_avcc_size = size;
         t->raw_avcc_used = FALSE;
+
+        for (i = 0; i < num_sps && pos + 2 <= size; i++)
+        {
+            uint32_t len = ((uint32_t)data[pos] << 8) | data[pos + 1];
+            pos += 2;
+            if (!len || len > size - pos) { pos = size; break; }
+            if (!h264_store_ps( t->sps, &t->sps_count, data + pos, len, &t->ps_dirty ))
+                return FALSE;
+            pos += len;
+        }
+        if (pos < size)
+        {
+            uint32_t num_pps = data[pos++];
+            for (i = 0; i < num_pps && pos + 2 <= size; i++)
+            {
+                uint32_t len = ((uint32_t)data[pos] << 8) | data[pos + 1];
+                pos += 2;
+                if (!len || len > size - pos) break;
+                if (!h264_store_ps( t->pps, &t->pps_count, data + pos, len, &t->ps_dirty ))
+                    return FALSE;
+                pos += len;
+            }
+        }
     }
     return TRUE;
+}
+
+static BOOL h264_is_avcc_packet( const uint8_t *buf, size_t size, uint32_t nal_len_size )
+{
+    size_t pos = 0;
+    uint32_t nal_count = 0;
+
+    if (!nal_len_size || nal_len_size > 4 || size <= nal_len_size) return FALSE;
+    while (pos < size)
+    {
+        uint32_t nal_len = 0, k;
+
+        if (size - pos < nal_len_size) return FALSE;
+        for (k = 0; k < nal_len_size; k++)
+            nal_len = (nal_len << 8) | buf[pos + k];
+        pos += nal_len_size;
+        if (!nal_len || nal_len > size - pos) return FALSE;
+        if (buf[pos] & 0x80) return FALSE; /* H.264 NAL forbidden_zero_bit must be 0 */
+        pos += nal_len;
+        nal_count++;
+    }
+    return nal_count > 0 && pos == size;
+}
+
+static uint32_t h264_reorder_depth( const struct h264_transform *t )
+{
+    uint8_t profile_idc = 0;
+
+    if (t->attrs.low_latency)
+        return 1;
+    if (t->sps_count && t->sps[0].size >= 2)
+        profile_idc = t->sps[0].data[1];
+    else if (t->raw_avcc && t->raw_avcc_size >= 2)
+        profile_idc = t->raw_avcc[1];
+    /* ITU-T H.264 Table A-1: Baseline / Constrained Baseline (profile_idc 66)
+     * forbids B-frames, so frames are already in display order and can emit
+     * immediately without stalling behind MADEIRA_H264_REORDER_DEPTH. */
+    if (profile_idc == 66)
+        return 1;
+    return MADEIRA_H264_REORDER_DEPTH;
 }
 
 static uint8_t *h264_build_avcc( const struct h264_transform *t, uint32_t *out_size )
@@ -488,6 +560,7 @@ static NTSTATUS h264_transform_create( struct wg_transform_create_params *params
     t->stream_width = t->out_width;
     t->stream_height = t->out_height;
     t->bt709 = (t->out_height == 0 || t->out_height >= 720);
+    t->nal_len_size = 4;
 
     if (!t->out_mf.videoInfo.FramesPerSecond.Denominator && in->videoInfo.FramesPerSecond.Denominator)
         t->out_mf.videoInfo.FramesPerSecond = in->videoInfo.FramesPerSecond;
@@ -540,8 +613,9 @@ static NTSTATUS h264_transform_push_data( struct h264_transform *t, struct wg_sa
                                           const void *data, HRESULT *result )
 {
     const uint8_t *bytes = data;
-    size_t avcc_used = 0, sc, nal_pos;
-    BOOL has_vcl = FALSE, is_idr = FALSE;
+    size_t avcc_used = 0, sc = 0, nal_pos = 0;
+    uint32_t nal_len_size;
+    BOOL is_annexb = FALSE, has_vcl = FALSE, is_idr = FALSE;
     int err;
 
     if (sample->size && !data) return STATUS_INVALID_PARAMETER;
@@ -565,7 +639,23 @@ static NTSTATUS h264_transform_push_data( struct h264_transform *t, struct wg_sa
         return STATUS_SUCCESS;
     }
 
-    if (h264_find_start_code( bytes, sample->size, 0, &sc, &nal_pos ))
+    nal_len_size = t->nal_len_size ? t->nal_len_size : 4;
+    if (sample->size >= 4 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 1)
+    {
+        is_annexb = TRUE;
+        sc = 0;
+        nal_pos = 4;
+    }
+    else if (h264_is_avcc_packet( bytes, sample->size, nal_len_size ))
+    {
+        is_annexb = FALSE;
+    }
+    else if (h264_find_start_code( bytes, sample->size, 0, &sc, &nal_pos ))
+    {
+        is_annexb = TRUE;
+    }
+
+    if (is_annexb)
     {
         /* Annex-B byte-stream (standard MF H.264 MFT input) */
         size_t pos = nal_pos;
@@ -620,23 +710,49 @@ static NTSTATUS h264_transform_push_data( struct h264_transform *t, struct wg_sa
             pos = next_nal;
         }
     }
-    else if (sample->size >= 5)
+    else if (sample->size > nal_len_size)
     {
-        /* Already 4-byte length-prefixed AVCC packet */
+        /* Length-prefixed AVCC packet (4-byte default, or avcC lengthSizeMinusOne + 1) */
         size_t pos = 0;
-        while (pos + 4 <= sample->size)
+        while (pos + nal_len_size <= sample->size)
         {
-            uint32_t nal_len = ((uint32_t)bytes[pos] << 24) | ((uint32_t)bytes[pos + 1] << 16) |
-                               ((uint32_t)bytes[pos + 2] << 8) | bytes[pos + 3];
-            pos += 4;
-            if (!nal_len || pos + nal_len > sample->size) break;
-            uint8_t nal_type = bytes[pos] & 0x1f;
-            if (nal_type >= 1 && nal_type <= 5) has_vcl = TRUE;
-            if (nal_type == 5) is_idr = TRUE;
-            if (!h264_append_avcc_nal( t, &avcc_used, bytes + pos, nal_len ))
+            uint32_t nal_len = 0, k;
+            uint8_t nal_type;
+
+            for (k = 0; k < nal_len_size; k++)
+                nal_len = (nal_len << 8) | bytes[pos + k];
+            pos += nal_len_size;
+            if (!nal_len || nal_len > sample->size - pos) break;
+            nal_type = bytes[pos] & 0x1f;
+            if (nal_type == 7)
             {
-                pthread_mutex_unlock( &t->lock );
-                return STATUS_NO_MEMORY;
+                if (!h264_store_ps( t->sps, &t->sps_count, bytes + pos, nal_len, &t->ps_dirty ))
+                {
+                    pthread_mutex_unlock( &t->lock );
+                    return STATUS_NO_MEMORY;
+                }
+            }
+            else if (nal_type == 8)
+            {
+                if (!h264_store_ps( t->pps, &t->pps_count, bytes + pos, nal_len, &t->ps_dirty ))
+                {
+                    pthread_mutex_unlock( &t->lock );
+                    return STATUS_NO_MEMORY;
+                }
+            }
+            else if (nal_type == 9 || nal_type == 12)
+            {
+                /* AUD / filler: skip */
+            }
+            else
+            {
+                if (nal_type >= 1 && nal_type <= 5) has_vcl = TRUE;
+                if (nal_type == 5) is_idr = TRUE;
+                if (!h264_append_avcc_nal( t, &avcc_used, bytes + pos, nal_len ))
+                {
+                    pthread_mutex_unlock( &t->lock );
+                    return STATUS_NO_MEMORY;
+                }
             }
             pos += nal_len;
         }
@@ -691,7 +807,7 @@ static NTSTATUS h264_transform_read_data( struct h264_transform *t, struct wg_sa
     if (sample->max_size && !data) return STATUS_INVALID_PARAMETER;
 
     pthread_mutex_lock( &t->lock );
-    depth = t->attrs.low_latency ? 1 : MADEIRA_H264_REORDER_DEPTH;
+    depth = h264_reorder_depth( t );
     if (!t->queue_len || (!t->draining && t->queue_len < depth))
     {
         sample->size = 0;
