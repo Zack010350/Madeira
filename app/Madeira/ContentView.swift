@@ -416,7 +416,7 @@ final class MetalBackedView: UIView {
     /// left-button only, so these go through winios_pointer with ABSOLUTE.
     private func tmAbsoluteClick(down: UInt32, up: UInt32, at p: CGPoint) {
         let (x, y) = mapPoint(p)
-        postSurfacePointer(x, y, down | F_ABS)
+        postSurfacePointer(x, y, F_MOVE | down | F_ABS)
         postSurfacePointer(x, y, up | F_ABS)
     }
 
@@ -663,7 +663,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .began) { return }
         guard let touches = tmgFilter(touches, .began) else { return }
         if touchPointerMode { touchModeBegan(touches); return }
-        guard desktopMode else {
+        guard desktopMode || InputSettings.shared.relative else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             postSurfaceTouchDown(x, y)
@@ -711,7 +711,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .moved) { return }
         guard let touches = tmgFilter(touches, .moved) else { return }
         if touchPointerMode { touchModeMoved(touches, event); return }
-        guard desktopMode else {
+        guard desktopMode || InputSettings.shared.relative else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             postSurfaceTouchMove(x, y)
@@ -795,7 +795,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .ended) { return }
         guard let touches = tmgFilter(touches, .ended) else { return }
         if touchPointerMode { touchModeEnded(touches, event); return }
-        guard desktopMode else {
+        guard desktopMode || InputSettings.shared.relative else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             postSurfaceTouchUp(x, y)
@@ -837,7 +837,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .cancelled) { return }
         guard let touches = tmgFilter(touches, .cancelled) else { return }
         if touchPointerMode { touchModeCancelled(touches); return }
-        guard desktopMode else {
+        guard desktopMode || InputSettings.shared.relative else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             postSurfaceTouchUp(x, y)

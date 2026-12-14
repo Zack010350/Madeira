@@ -876,6 +876,7 @@ static void winios_request_game_size(void *hwnd, int cw, int ch) {
 #define WINIOS_MOUSE_MIDDLEDOWN 0x0020u
 #define WINIOS_MOUSE_MIDDLEUP   0x0040u
 #define WINIOS_MOUSE_CLICK_MIN_SEC 0.040
+#define WINIOS_KEY_TAP_MIN_SEC     0.040
 typedef struct {
     unsigned int type;       /* WINIOS_EV_MOUSE / WINIOS_EV_KEY */
     int x, y;                /* mouse: coords; key: x = virtual-key code */
@@ -896,7 +897,14 @@ static pthread_mutex_t g_input_drain_lock = PTHREAD_MUTEX_INITIALIZER;
 static double g_text_ready_at;
 static unsigned int g_text_paced_generation;
 static double g_mouse_up_ready_at[3]; /* L, R, M button release pacing */
+static double g_key_up_ready_at[256]; /* per-VK key release pacing */
 static _Atomic int g_input_paced_pending;
+
+extern char *getenv(const char *);
+static int winios_tap_pace_enabled(void) {
+    const char *e = getenv("MADEIRA_INPUT_TAP_PACE"); /* 0: disable 40 ms minimum mouse and key tap release pacing */
+    return !(e && e[0] == '0' && !e[1]);
+}
 
 int winios_try_post_text(unsigned int scalar, int vk, int shift, int interval_ms) {
     if (interval_ms < 1) interval_ms = 1;
@@ -979,6 +987,7 @@ static BOOL winios_drain_input(void) {
     if (pthread_mutex_trylock(&g_input_drain_lock)) return FALSE;
     BOOL drained = FALSE;
     BOOL paced_pending = FALSE;
+    BOOL tap_pace = winios_tap_pace_enabled();
     for (;;) {
         winios_input_event_t e;
         pthread_mutex_lock(&g_input_q.lock);
@@ -993,7 +1002,7 @@ static BOOL winios_drain_input(void) {
             pthread_mutex_unlock(&g_input_q.lock);
             break; /* Never catch up a delayed queue as a burst of keystrokes. */
         }
-        if (e.type == WINIOS_EV_MOUSE &&
+        if (tap_pace && e.type == WINIOS_EV_MOUSE &&
             (e.flags & (WINIOS_MOUSE_LEFTUP | WINIOS_MOUSE_RIGHTUP | WINIOS_MOUSE_MIDDLEUP))) {
             double now = CACurrentMediaTime();
             if (((e.flags & WINIOS_MOUSE_LEFTUP) && now < g_mouse_up_ready_at[0]) ||
@@ -1002,6 +1011,14 @@ static BOOL winios_drain_input(void) {
                 paced_pending = TRUE;
                 pthread_mutex_unlock(&g_input_q.lock);
                 break; /* Hold button release until the press spans a game frame. */
+            }
+        }
+        if (tap_pace && e.type == WINIOS_EV_KEY && (e.flags & KEYEVENTF_KEYUP)) {
+            unsigned int vk = (unsigned int)(unsigned short)e.x;
+            if (vk < 256 && CACurrentMediaTime() < g_key_up_ready_at[vk]) {
+                paced_pending = TRUE;
+                pthread_mutex_unlock(&g_input_q.lock);
+                break; /* Hold key release until the press spans a game frame. */
             }
         }
         g_input_q.tail = (g_input_q.tail + 1) % WINIOS_RING_SIZE;
@@ -1020,11 +1037,16 @@ static BOOL winios_drain_input(void) {
         }
         if (e.type == WINIOS_EV_KEY) {
             winios_drv_post_key((unsigned short)e.x, e.flags);
+            unsigned int vk = (unsigned int)(unsigned short)e.x;
+            if (vk < 256) {
+                if (e.flags & KEYEVENTF_KEYUP) g_key_up_ready_at[vk] = 0;
+                else g_key_up_ready_at[vk] = tap_pace ? CACurrentMediaTime() + WINIOS_KEY_TAP_MIN_SEC : 0;
+            }
         } else {
             winios_drv_post_mouse(e.x, e.y, e.flags, e.data, NULL);
             if (e.type == WINIOS_EV_MOUSE) {
                 if (e.flags & (WINIOS_MOUSE_LEFTDOWN | WINIOS_MOUSE_RIGHTDOWN | WINIOS_MOUSE_MIDDLEDOWN)) {
-                    double ready = CACurrentMediaTime() + WINIOS_MOUSE_CLICK_MIN_SEC;
+                    double ready = tap_pace ? CACurrentMediaTime() + WINIOS_MOUSE_CLICK_MIN_SEC : 0;
                     if (e.flags & WINIOS_MOUSE_LEFTDOWN)   g_mouse_up_ready_at[0] = ready;
                     if (e.flags & WINIOS_MOUSE_RIGHTDOWN)  g_mouse_up_ready_at[1] = ready;
                     if (e.flags & WINIOS_MOUSE_MIDDLEDOWN) g_mouse_up_ready_at[2] = ready;
@@ -1410,6 +1432,11 @@ void winios_note_game_metal_hwnd(void *hwnd) {
 void winios_session_reset(void) {
     atomic_store(&g_size_game_hwnd, 0);
     atomic_store(&g_close_desktop, 0);
+    pthread_mutex_lock(&g_input_q.lock);
+    memset(g_mouse_up_ready_at, 0, sizeof(g_mouse_up_ready_at));
+    memset(g_key_up_ready_at, 0, sizeof(g_key_up_ready_at));
+    atomic_store_explicit(&g_input_paced_pending, 0, memory_order_release);
+    pthread_mutex_unlock(&g_input_q.lock);
     winios_swapchain_hwnds_reset();   /* [swap-win]: HWND values of the last session mean nothing now */
     dispatch_async(dispatch_get_main_queue(), ^{
         g_game_input_key = nil;
