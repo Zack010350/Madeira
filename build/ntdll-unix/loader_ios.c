@@ -3445,23 +3445,22 @@ static void start_main_thread(void)
     init_thread_stack( teb, 0, 0, 0 );
     NtCreateKeyedEvent( &keyed_event, GENERIC_READ | GENERIC_WRITE, NULL, 0 );
     ios_default_keyed_event_register( keyed_event );
-    /* Reserve any opt-in guest jumbo holdback BEFORE FEX's host arena.
+    /* Issue #667: reserve opt-in guest jumbo-mb holdback BEFORE FEX's host arena.
      *
-     * When jumbo-mb is 0 (the default), ios_jumbo_holdback_init() returns
-     * immediately without touching VA space, so existing titles keep the exact
-     * default 16 GB FEX high band. When MADEIRA_RDR2_VA_HOLD already installed
-     * a holdback in virtual_init(), ios_jumbo_holdback_init() likewise leaves
-     * it untouched.
+     * Default jumbo-mb = 0 is a no-op (and MADEIRA_RDR2_VA_HOLD from virtual_init
+     * is left untouched), so default launches keep the 16 GB FEX high band.
+     * When jumbo-mb = 49152 is set on a 512 GB iPad map (one 48 GB hole at
+     * [0x73ffff0000, 0x8000000000) + a ~7.2 GB hole at [0x7038xxxxxx, 0x71ffe00000)),
+     * running ios_reserve_fex_arena() first grabs the top-down 16 GB band and
+     * splits the 48 GB hole down to ~32 GB, breaking UE5 FMallocBinned3 reserves.
+     * Holding jumbo-mb first keeps the 48 GB hole intact while FEX falls through
+     * (via ml801 / arena-mb = 4096) into the remaining ~7.2 GB hole.
      *
-     * On a 512 GB non-extended-VA iPad (e.g. iPad13,4), startup has one 48 GB
-     * free hole at [0x73ffff0000, 0x8000000000) and a separate ~7.2 GB hole at
-     * [0x7038xxxxxx, 0x71ffe00000). UE5's FMallocBinned3 issues an unhinted
-     * 48 GB (49152 MB) MEM_RESERVE | MEM_TOP_DOWN and commits across all 48
-     * 1 GB pools. Running ios_reserve_fex_arena() first grabs
-     * [0x7c00000000, 0x8000000000) and fragments the 48 GB hole down to ~32 GB,
-     * making jumbo-mb = 49152 impossible. Holding the opt-in jumbo range first
-     * preserves the full 48 GB hole while ios_reserve_fex_arena() falls through
-     * (or uses arena-mb = 4096) into the remaining 7.2 GB hole. */
+     * ml997/rdr65 safety on 63 GB maps: ios_jumbo_holdback_init() refuses to hold
+     * unless >= 2 GB of 64 KB-aligned VA remains above 0x0200000000 (FEX's minimum
+     * plan[] arena). Thus a 63 GB map with 4162/4992/9946 MB holes still holds
+     * 9216 MB while ml801 gives FEX a 4 GB arena, and a starved single-hole map
+     * declines the holdback instead of triggering "ml774 NO ARENA RESERVED". */
     {
         extern void ios_jumbo_holdback_init( void );
         WINE_IOS_LOG("ios_jumbo_holdback_init...");
