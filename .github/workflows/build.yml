@@ -42,6 +42,7 @@ jobs:
           python3 tests/host/check-itch-store.py --require-swift
           python3 tests/host/check-game-setup-share.py --require-swift
           python3 tests/host/check-steam-signin-native.py
+          python3 tests/host/check-game-recommendations.py --require-swift
       - name: Check touch control layouts and editor
         run: python3 tests/host/check-control-presets.py
       - name: Check Steam connection recovery

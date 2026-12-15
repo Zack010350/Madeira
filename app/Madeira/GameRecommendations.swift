@@ -1442,6 +1442,8 @@ extension GameRecommendations {
                    programs: ["milesmorales.exe"], steamPrograms: [], list: marvelsSpiderManMilesMorales),
         SteamTitle(appIDs: [2536520], folders: ["diablo ii resurrected"],
                    programs: ["d2r.exe"], steamPrograms: [], list: diabloIIResurrected),
+        SteamTitle(appIDs: [4150720], folders: ["pukey_goddess_shot_trick"],
+                   programs: ["pukey_goddess_shot_trick-win64-shipping.exe"], steamPrograms: [], list: pukeyGoddessShotTrick),
         SteamTitle(appIDs: [1903340], folders: ["expedition 33"],
                    programs: ["expedition33_steam.exe", "sandfall-win64-shipping.exe"], steamPrograms: [], list: clairObscurExpedition33),
         SteamTitle(appIDs: [1547000], folders: ["gta san andreas - the definitive edition"],
@@ -1936,6 +1938,25 @@ extension GameRecommendations {
         env.MADEIRA_CTX_CPU_AREA = 2
         env.MADEIRA_WAIT_CHILDREN = 1
         env.MADEIRA_JIT_DUMP = 0
+        """)
+
+    /// PUKEY GODDESS SHOT TRICK / Drunken Goddess Reflux (Steam App ID 4150720, UE5, 64-bit), the list as it
+    /// ran on an iPhone18,2 (iOS 27.2.1, Memory+ on) with mugnimaestra's ue5-fixes build, 2026-12-15: about 40 fps
+    /// for 12 minutes. UE5's FMallocBinned3 reserves one 48 GB block, which only fits when jumbo-mb holds it before
+    /// FEX's arena (willfaust/Madeira#667). Still open: a freeze when a new ElectraPlayer clip opens (#669).
+    static let pukeyGoddessShotTrick = GameRecommendation(
+        id: "pukey-goddess-shot-trick", title: "PUKEY GODDESS SHOT TRICK", version: 1,
+        config: """
+        # Madeira's recommended settings for PUKEY GODDESS SHOT TRICK.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        jumbo-mb = 49152
+        arena-mb = 4096
+        pool = 896
+        pool-split = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_NLS_EXTRA = 1
+        env.MADEIRA_AUDIO_LEAD_MS = 150
         """)
 
     /// Clair Obscur: Expedition 33 (Steam App ID 1903340). Ported on 2026-10-26 from thebcd69's (BCD) tested list for

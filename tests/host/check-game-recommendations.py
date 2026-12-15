@@ -74,7 +74,8 @@ MERGED = {'msfs-2024', 'counter-strike-2', 'breakneck', 'spelunky-2', 'albion-on
           'batman-arkham-city-goty', 'trails-in-the-sky-1st-chapter', 'subnautica-2', 'rdr1-steam', 'resident-evil-requiem', 'resident-evil-requiem-demo',
           'life-is-strange-remastered', 'life-is-strange-2', 'project-zomboid', 'spiderheck', 'rounds', 'plateup',
           'final-fantasy-tactics-ivalice-chronicles', 'jetboard-joust', 'dead-as-disco', 'tung', 'sekiro-shadows-die-twice', 'stardew-valley',
-          'glyphica-typing-survival', 'the-adventures-of-elliot', 'the-escapists-2', 'garrys-mod', 'persona-3-reload'}
+          'glyphica-typing-survival', 'the-adventures-of-elliot', 'the-escapists-2', 'garrys-mod', 'persona-3-reload',
+          'pukey-goddess-shot-trick'}
 assert set(presets) == {'rdr2-steam', 'rdr2-other', 'gta5e-steam', 'gta5e-other', 'gta5l-steam', 'gta5l-other', 'gta4-steam',
                         'ghost-of-tsushima', 'god-of-war', 'horizon-zero-dawn', 'horizon-forbidden-west', 'ratchet-clank-rift-apart',
                         'crysis-remastered', 'crysis-2-remastered', 'crysis-3-remastered', 'rockstar-launcher', 'rockstar-launcher-setup',
@@ -166,8 +167,10 @@ for ident, p in presets.items():
     if ident in ('dark-souls-remastered', 'dark-souls-iii'):
         p['tested'], p['fork'] = [line for line in p['lines'][2:] if not line.startswith('#')], []
         continue
-    # The Fallout lists are the standard one plus a switch: the games ran with it. Persona 3 Reload's is the list as it ran.
-    if ident in ('standard', 'fallout-new-vegas', 'fallout-3', 'black-ops-1', 'black-ops-2', 'borderlands-2', 'persona-3-reload'):
+    # The Fallout lists are the standard one plus a switch: the games ran with it. Persona 3 Reload's and
+    # PUKEY GODDESS SHOT TRICK's are the lists as they ran.
+    if ident in ('standard', 'fallout-new-vegas', 'fallout-3', 'black-ops-1', 'black-ops-2', 'borderlands-2', 'persona-3-reload',
+                 'pukey-goddess-shot-trick'):
         assert not set(FORK_DEFAULTS) & set(p['lines']), (ident, "the standard list has none of madeira-bcd's defaults")
         p['tested'], p['fork'] = p['lines'][2:], []
         continue
@@ -286,8 +289,15 @@ assert standard['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0'] and standard['swi
 bo2 = presets['black-ops-2']
 assert bo2['tested'] == ['env.MADEIRA_AUDIO_LEAD_MS = 150', 'env.MADEIRA_EC_HOOK_TRACE = 0'] and bo2['switches'] == '' \
     and bo2['version'] == 1, bo2
+# PUKEY GODDESS SHOT TRICK (iPhone18,2, 2026-12-15): the UE5 48 GB holdback (#667), the 64-bit pool set and
+# the 150 ms audio lead it ran with, at about 40 fps. No switches.
+pukey = presets['pukey-goddess-shot-trick']
+assert pukey['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0', 'jumbo-mb = 49152', 'arena-mb = 4096', 'pool = 896',
+                           'pool-split = 1', 'env.MADEIRA_X64_IMAGE_NOCOPY = 1', 'env.MADEIRA_NLS_EXTRA = 1',
+                           'env.MADEIRA_AUDIO_LEAD_MS = 150'] and pukey['switches'] == '' and pukey['version'] == 1, pukey
 assert not any(line.startswith('env.MADEIRA_AUDIO_LEAD_MS')
-               for p in presets.values() if p is not bo2 for line in p['lines']), 'the 150 ms audio lead is Black Ops II\'s only'
+               for p in presets.values() if p not in (bo2, pukey) for line in p['lines']), \
+    'the 150 ms audio lead is Black Ops II\'s and PUKEY GODDESS SHOT TRICK\'s only'
 # Borderlands 2 (owner's test, 2026-11-02): the standard list it ran with, no switches.
 bl2 = presets['borderlands-2']
 assert bl2['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0'] and bl2['switches'] == '' and bl2['version'] == 1, bl2
