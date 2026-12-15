@@ -1,0 +1,56 @@
+workflows:
+  build-ipa:
+    name: Build Madeira IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/toolchains/llvm-ios-build/.madeira-cache.sha256
+        - $CM_BUILD_DIR/toolchains/llvm-ios-build/lib
+        - $CM_BUILD_DIR/toolchains/llvm-ios-build/include
+        - $CM_BUILD_DIR/toolchains/llvm-project/llvm/include
+    # Triggered on demand via GitHub Actions fallback-codemagic (on xcode-27 timeout)
+    # or manually from the Codemagic UI so free M2 minutes are not spent when GitHub succeeds.
+    scripts:
+      - name: Run host verification checks
+        script: |
+          set -euo pipefail
+          python3 tests/host/check-build-inputs.py
+          python3 tests/host/check-ci-component-keys.py
+          python3 tests/host/check-ffmpeg-source-reuse.py
+          python3 tests/host/check-ci-llvm-cache.py
+          python3 tests/host/check-clean-bootstrap.py
+          python3 tests/host/check-app-link-inputs.py
+          python3 tests/host/check-runtime-components.py
+          python3 tests/host/check-control-presets.py
+          python3 tests/host/check-jumbo-holdback-order.py
+      - name: Ensure Rust toolchain (rustup) is available
+        script: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup --version
+          cargo --version
+      - name: Build Madeira IPA
+        script: |
+          set -euo pipefail
+          # Strip Codemagic's .pyenv/shims from PATH so Mesa/Meson doesn't hit
+          # broken pyenv shims like python3.13 (exit 127) during kosmickrisp.
+          export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '\.pyenv/shims' | paste -sd ':' -)"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          which python3
+          python3 --version
+          xcodebuild -version
+          ./tools/build-ipa.sh
+          test -s dist/Madeira.ipa
+          unzip -tq dist/Madeira.ipa
+          python3 tools/build/runtime-components.py ipa dist/Madeira.ipa
+    artifacts:
+      - dist/Madeira.ipa
