@@ -181,7 +181,7 @@ jobs:
       - id: sdk
         run: bash tools/build/ci-input-key.sh
       - id: key
-        run: echo "key=i386-windows-$(git rev-parse HEAD:wine)-$(git rev-parse HEAD:dxmt)-${{ hashFiles('build/wine-i386/**', 'build/dxmt-patches/**', 'tools/build/setup-llvm-mingw.sh', 'tools/build/build-shader-headers.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=i386-windows-$(git rev-parse HEAD:wine)-$(git rev-parse HEAD:dxmt)-${{ hashFiles('build/wine-i386/**', 'build/wine-patches/**', 'build/dxmt-patches/**', 'tools/build/setup-llvm-mingw.sh', 'tools/build/build-shader-headers.sh') }}" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache@v4
         with:
@@ -202,7 +202,7 @@ jobs:
           tools/build/setup-llvm-mingw.sh
           # DXMT's i386 build compiles Metal shaders: it needs the Metal toolchain
           # and the Xcode 27 atomic fix that build-shader-headers.sh applies.
-          xcodebuild -downloadComponent MetalToolchain
+          xcodebuild -downloadComponent MetalToolchain || true
           tools/build/build-shader-headers.sh
           build/wine-i386/build.sh
       - if: failure()
@@ -390,7 +390,7 @@ jobs:
           brew install meson ninja bison
           export PATH="$(brew --prefix bison)/bin:$PATH"
           tools/build/setup-llvm-mingw.sh
-          xcodebuild -downloadComponent MetalToolchain
+          xcodebuild -downloadComponent MetalToolchain || true
           tools/build/build-shader-headers.sh
           build/wine-i386/build.sh
       - name: Recover runtime components from this run
