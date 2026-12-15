@@ -82,6 +82,33 @@ extension GameRecommendations {
     /// Game details › Reset to Recommended. Returns what was written; nil when the
     /// game has no recommendation and its config was emptied.
     @discardableResult
+    /// The lines a game gets after its run showed UE5's 48 GB reserve failing (LogSummary.ue5ArenaShort).
+    /// The holdback stays opt-in per game, as virtual_ios.c wants it: only a game that needed it gets it.
+    static let ue5ArenaLines = ["jumbo-mb = 49152", "arena-mb = 4096"]
+
+    /// Adds ue5ArenaLines to the game's config, keeping every line it has; a key it already sets is left
+    /// alone. True when the config changed.
+    @discardableResult
+    static func learnUE5Arena(windowsPath: String, title: String) -> Bool {
+        let file = GameProfile(windowsPath: windowsPath)
+        let text = file.text
+        let keys = Set(text.split(whereSeparator: \.isNewline).map {
+            $0.split(separator: "=", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        })
+        let missing = ue5ArenaLines.filter { !keys.contains(String($0.prefix { $0 != " " })) }
+        guard !missing.isEmpty else { return false }
+        let added = (text.isEmpty || text.hasSuffix("\n") ? text : text + "\n")
+            + "# Added by Madeira: this game's 48 GB memory request failed (Unreal Engine 5).\n"
+            + missing.joined(separator: "\n") + "\n"
+        file.text = added
+        guard file.text == added else {
+            LogStore.shared.log("[recommended] \(title): could not add the UE5 memory lines", level: .error)
+            return false
+        }
+        LogStore.shared.log("[recommended] \(title): its 48 GB request failed; added \(missing.joined(separator: ", "))")
+        return true
+    }
+
     static func reset(_ entry: inout LibraryEntry) -> GameRecommendation? {
         entry.config = nil
         guard let rec = recommendation(for: entry) else { clear(entry.windowsPath, title: entry.title); return nil }

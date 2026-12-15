@@ -1912,6 +1912,7 @@ final class LibraryModel: ObservableObject {
         }
     }
     private func finish() {
+        let playedPath = activeEntry?.windowsPath, playedTitle = activeEntry?.title ?? "The game"
         if sawProcess, let next = steamRunRequest() { restartNotice = next }
         else if sawProcess, let report = exitReport() { error = report }
         timer?.invalidate(); timer = nil
@@ -1937,7 +1938,14 @@ final class LibraryModel: ObservableObject {
         ProMotionIntent.shared.setActive(false)
         ThermalPacing.shared.end()
         fputs("[frontend] returned to library\n", stderr)
-        LogSummary.writeLater(from: LogStore.shared.logURL, source: "madeira-log.txt (this session)")
+        LogSummary.writeLater(from: LogStore.shared.logURL, source: "madeira-log.txt (this session)") { facts in
+            guard facts.ue5ArenaShort, let path = playedPath else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard GameRecommendations.learnUE5Arena(windowsPath: path, title: playedTitle) else { return }
+                self?.error = "\(playedTitle) needed more memory room than Madeira kept for it."
+                    + " Madeira changed this game's settings: start it again."
+            }
+        }
     }
 }
 

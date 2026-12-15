@@ -852,6 +852,16 @@ UserDefaults.standard.removeObject(forKey: key)
 func mark(_ path: String) -> String? { (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[path.lowercased()] }
 func file(_ path: String) -> String { GameProfile(windowsPath: path).text }
 
+// UE5's 48 GB reserve failed in a run: the game's config gains the holdback, once, keeping its own lines.
+let ue5Game = steam + #"\Some UE5 Game"#
+GameProfile(windowsPath: ue5Game).text = "env.MADEIRA_EC_HOOK_TRACE = 0\narena-mb = 2048\n"
+check(R.learnUE5Arena(windowsPath: ue5Game, title: "UE5"), "a failed 48 GB reserve adds the holdback")
+check(file(ue5Game) == "env.MADEIRA_EC_HOOK_TRACE = 0\narena-mb = 2048\n"
+      + "# Added by Madeira: this game's 48 GB memory request failed (Unreal Engine 5).\njumbo-mb = 49152\n",
+      "only the missing key is added; the game's own arena-mb stays")
+check(!R.learnUE5Arena(windowsPath: ue5Game, title: "UE5"), "a second failure adds nothing")
+GameProfile(windowsPath: ue5Game).text = ""
+
 var red = LibraryEntry(title: "Red Dead Redemption 2", windowsPath: rdr2, steamAppID: 1174180)
 red.display = "fill"
 red.fpsMode = 2

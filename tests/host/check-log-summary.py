@@ -54,6 +54,10 @@ assert(f.missing[0].name == "gameoverlayrenderer64.dll" && f.missing[0].status =
 assert(f.missing[1].name == "v8.dll" && f.missing[1].status == "c0000017" && f.missing[1].program == "cs2.exe")
 assert(f.quitAsked == "22:03:05" && !f.forceClosed)
 assert(f.dock["launch-client-error"] == "0" && f.dock["probe-result"] == "0")
+assert(!f.ue5ArenaShort)
+let ue5 = LogSummary.facts(lines: ["[jumbo] kernel-pick reserve failed (0xc0000017) for size=0xc00000000 \u{2014} top window is full"])
+assert(ue5.ue5ArenaShort && LogSummary.text(ue5, source: "test").contains("`jumbo-mb = 49152`"))
+assert(!LogSummary.facts(lines: ["[jumbo] kernel-pick reserve failed (0xc0000017) for size=0x200000000"]).ue5ArenaShort)
 let text = LogSummary.text(f, source: "test")
 for needle in ["Program: cs2.exe (Steam, through Madeira Dock)", "got 560 MB instead of 896 MB", "pool-split = 1",
                "ran out 1x (largest request 48 MB)", "v8.dll could not be loaded: out of memory (in cs2.exe)",

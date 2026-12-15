@@ -94,6 +94,9 @@ enum LogSummary {
         var poolTotal: UInt64 = 0
         var exhausted = 0
         var exhaustedWant: UInt64 = 0
+        /// Unreal Engine 5's one 48 GB reserve found no hole (willfaust/Madeira#667): the game's config
+        /// needs jumbo-mb, which holds that hole before FEX's arena takes part of it.
+        var ue5ArenaShort = false
         var tailGrants: [UInt64] = []
         var dock: [String: String] = [:]
 
@@ -239,6 +242,7 @@ enum LogSummary {
                 facts.smallPool = true
             }
             if line.contains("SMALL JIT POOL") { facts.smallPool = true }
+            if line.hasPrefix("[jumbo] kernel-pick reserve failed"), line.contains("size=0xc00000000") { facts.ue5ArenaShort = true }
             if let r = line.range(of: "JIT pool: RX="), let s = line[r.upperBound...].range(of: "size=") {
                 facts.poolMB = Int(line[s.upperBound...].prefix { $0.isNumber })
             }
@@ -303,6 +307,10 @@ enum LogSummary {
             problems.append("\(m.name) could not be loaded: out of memory" + (m.program.map { " (in \($0))" } ?? "") + ".")
         }
         if let report = f.exitReport { problems.append("The program stopped with Windows error \(report).") }
+        if f.ue5ArenaShort {
+            problems.append("The game (Unreal Engine 5) asked for one 48 GB block of address space and it did not fit."
+                + " Madeira adds `jumbo-mb = 49152` and `arena-mb = 4096` to the game's config for its next start.")
+        }
         if f.handedToSteam, f.dock.isEmpty {
             problems.append("The game started Steam and closed itself: it only runs when Steam starts it. Start it with Madeira Dock (Game details > Steam > Start with).")
         }
@@ -408,9 +416,11 @@ enum LogSummary {
     }
 
     /// In the background: logs never block the UI.
-    static func writeLater(from log: URL, source: String) {
+    /// `then` gets the session's facts (on the background queue) when the log had a session in it.
+    static func writeLater(from log: URL, source: String, then: ((Facts) -> Void)? = nil) {
         DispatchQueue.global(qos: .utility).async {
             if write(from: log, source: source) { fputs("[log-summary] wrote \(fileName) from \(source)\n", stderr) }
+            if let then, let f = facts(fromFileAt: log), f.sawSession { then(f) }
         }
     }
 
