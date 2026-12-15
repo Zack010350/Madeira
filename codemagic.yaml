@@ -17,6 +17,19 @@ workflows:
     # Triggered on demand via GitHub Actions fallback-codemagic (on xcode-27 timeout)
     # or manually from the Codemagic UI so free M2 minutes are not spent when GitHub succeeds.
     scripts:
+      - name: Fetch submodules one at a time
+        script: |
+          set -euo pipefail
+          # Codemagic's parallel shallow submodule fetch raced ("shallow file has changed since
+          # we read it") and left FEX's nested submodules and madeira-dock unchecked-out.
+          git submodule sync --recursive
+          for attempt in 1 2 3; do
+            if git submodule update --init --recursive --jobs 1; then break; fi
+            echo "submodule update failed (attempt $attempt); retrying"
+            sleep 10
+          done
+          git submodule status --recursive | grep -E '^[-+U]' && { echo "submodules still incomplete"; exit 1; } || true
+          xcodebuild -version
       - name: Run host verification checks
         script: |
           set -euo pipefail
