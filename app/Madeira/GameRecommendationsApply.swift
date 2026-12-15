@@ -79,9 +79,6 @@ extension GameRecommendations {
         return true
     }
 
-    /// Game details › Reset to Recommended. Returns what was written; nil when the
-    /// game has no recommendation and its config was emptied.
-    @discardableResult
     /// The lines a game gets after its run showed UE5's 48 GB reserve failing (LogSummary.ue5ArenaShort).
     /// The holdback stays opt-in per game, as virtual_ios.c wants it: only a game that needed it gets it.
     static let ue5ArenaLines = ["jumbo-mb = 49152", "arena-mb = 4096"]
@@ -109,6 +106,9 @@ extension GameRecommendations {
         return true
     }
 
+    /// Game details › Reset to Recommended. Returns what was written; nil when the
+    /// game has no recommendation and its config was emptied.
+    @discardableResult
     static func reset(_ entry: inout LibraryEntry) -> GameRecommendation? {
         entry.config = nil
         guard let rec = recommendation(for: entry) else { clear(entry.windowsPath, title: entry.title); return nil }
